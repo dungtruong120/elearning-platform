@@ -63,109 +63,71 @@ export default function RegisterPage() {
     setIsSubmitting(true);
 
     try {
-      // 1. Ưu tiên gọi API Route server-side (bỏ qua rate limit email & vượt RLS)
-      let shouldFallbackToClient = false;
+      const { data: authData, error: authError } = await supabase.auth.signUp({
+        email: emailTrim,
+        password: formData.password,
+        options: {
+          data: {
+            full_name: fullNameTrim,
+            role: "student",
+            approval_status: "pending",
+            status: "pending",
+            is_approved: false,
+          },
+        },
+      });
 
-      try {
-        const res = await fetch("/api/auth/register", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            fullName: fullNameTrim,
-            email: emailTrim,
-            phone: phoneTrim,
-            password: formData.password,
-            school: schoolTrim,
-            grade: formData.grade,
-            learningMode: formData.learningMode,
-          }),
-        });
-
-        const payload = await res.json().catch(() => ({}));
-
-        if (res.ok && payload?.success) {
-          setIsSuccess(true);
-          return;
-        }
-
-        if (res.status === 503 || payload?.code === "MISSING_SERVICE_ROLE") {
-          shouldFallbackToClient = true;
-        } else {
+      if (authError) {
+        const msg = String(authError.message || "");
+        if (/already\s*(been\s*)?registered|already\s*exists/i.test(msg)) {
           throw new Error(
-            payload?.error || "Đăng ký không thành công. Vui lòng thử lại!"
+            "Email này đã được đăng ký. Vui lòng đăng nhập hoặc dùng email khác!"
           );
         }
-      } catch (apiErr: any) {
-        if (!shouldFallbackToClient) {
-          throw apiErr;
+        if (/rate\s*limit/i.test(msg)) {
+          throw new Error(
+            "Hệ thống đang nhận nhiều lượt đăng ký cùng lúc, vui lòng thử lại sau ít phút!"
+          );
         }
+        throw new Error(msg || "Không thể khởi tạo tài khoản.");
       }
 
-      // 2. Fallback phía client nếu server chưa cấu hình SUPABASE_SERVICE_ROLE_KEY
-      if (shouldFallbackToClient) {
-        const { data: authData, error: authError } = await supabase.auth.signUp(
-          {
-            email: emailTrim,
-            password: formData.password,
-            options: {
-              data: {
-                full_name: fullNameTrim,
-                role: "student",
-                approval_status: "pending",
-                status: "pending",
-                is_approved: false,
-              },
-            },
-          }
+      const userId = authData.user?.id;
+      if (!userId) {
+        throw new Error("Không thể khởi tạo tài khoản. Vui lòng thử lại!");
+      }
+
+      const nowIso = new Date().toISOString();
+      const profilePayload = {
+        id: userId,
+        full_name: fullNameTrim,
+        email: emailTrim,
+        phone: phoneTrim,
+        phone_number: phoneTrim,
+        school: schoolTrim,
+        grade: formData.grade,
+        role: "student",
+        learning_mode: formData.learningMode,
+        study_mode: formData.learningMode,
+        status: "pending",
+        approval_status: "pending",
+        is_approved: false,
+        is_locked: false,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+
+      const { error: profileError } = await supabase
+        .from("profiles")
+        .upsert(profilePayload, { onConflict: "id" });
+
+      if (profileError) {
+        throw new Error(
+          `Không thể lưu hồ sơ học viên vào hệ thống: ${profileError.message}`
         );
-
-        if (authError) {
-          const msg = String(authError.message || "");
-          if (/already\s*(been\s*)?registered|already\s*exists/i.test(msg)) {
-            throw new Error(
-              "Email này đã được đăng ký. Vui lòng đăng nhập hoặc dùng email khác!"
-            );
-          }
-          throw new Error(msg || "Không thể khởi tạo tài khoản.");
-        }
-
-        const userId = authData.user?.id;
-        if (!userId) {
-          throw new Error("Không thể khởi tạo tài khoản. Vui lòng thử lại!");
-        }
-
-        const nowIso = new Date().toISOString();
-        const profilePayload = {
-          id: userId,
-          full_name: fullNameTrim,
-          email: emailTrim,
-          phone: phoneTrim,
-          phone_number: phoneTrim,
-          school: schoolTrim,
-          grade: formData.grade,
-          role: "student",
-          learning_mode: formData.learningMode,
-          study_mode: formData.learningMode,
-          status: "pending",
-          approval_status: "pending",
-          is_approved: false,
-          is_locked: false,
-          created_at: nowIso,
-          updated_at: nowIso,
-        };
-
-        const { error: profileError } = await supabase
-          .from("profiles")
-          .upsert(profilePayload, { onConflict: "id" });
-
-        if (profileError) {
-          throw new Error(
-            `Không thể lưu hồ sơ học viên vào hệ thống: ${profileError.message}`
-          );
-        }
-
-        setIsSuccess(true);
       }
+
+      setIsSuccess(true);
     } catch (err: any) {
       setErrorMessage(
         err?.message || "Đăng ký không thành công. Vui lòng kiểm tra lại!"
