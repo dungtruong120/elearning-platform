@@ -3,9 +3,20 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { supabase } from "@/lib/supabaseClient";
-import { 
-  GraduationCap, User, Mail, Lock, Phone, School, 
-  ArrowRight, AlertCircle, CheckCircle2, Globe, Users 
+import {
+  User,
+  Mail,
+  Lock,
+  Phone,
+  School,
+  ArrowRight,
+  AlertCircle,
+  CheckCircle2,
+  Globe,
+  Users,
+  Eye,
+  EyeOff,
+  Loader2,
 } from "lucide-react";
 
 export default function RegisterPage() {
@@ -20,6 +31,7 @@ export default function RegisterPage() {
     learningMode: "offline" as "online" | "offline",
   });
 
+  const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [isSuccess, setIsSuccess] = useState(false);
@@ -51,100 +63,113 @@ export default function RegisterPage() {
     setIsSubmitting(true);
 
     try {
-      // 1. ĐĂNG KÝ USER QUA SUPABASE AUTH
-      const { data: authData, error: authError } = await supabase.auth.signUp({
-        email: emailTrim,
-        password: formData.password,
-        options: {
-          data: {
-            full_name: fullNameTrim,
-            name: fullNameTrim,
-            phone: phoneTrim,
-            school: schoolTrim,
-            grade: formData.grade,
-            learning_mode: formData.learningMode,
-            study_mode: formData.learningMode,
-            role: "student",
-            approval_status: "pending",
-            status: "pending",
-            is_approved: false,
-          },
-        },
-      });
+      // 1. Ưu tiên gọi API Route server-side (bỏ qua rate limit email & vượt RLS)
+      let shouldFallbackToClient = false;
 
-      if (authError) {
-        throw new Error(authError.message);
-      }
-
-      const userId = authData.user?.id;
-      if (!userId) {
-        throw new Error("Không thể khởi tạo tài khoản. Vui lòng thử lại!");
-      }
-
-      // 2. CHUẨN HÓA BẢN GHI DỮ LIỆU HỌC VIÊN CHỜ DUYỆT
-      const studentPayload = {
-        id: userId,
-        full_name: fullNameTrim,
-        name: fullNameTrim,
-        email: emailTrim,
-        phone: phoneTrim,
-        phone_number: phoneTrim,
-        school: schoolTrim,
-        grade: formData.grade,
-        role: "student",
-        learning_mode: formData.learningMode,
-        study_mode: formData.learningMode,
-        status: "pending",
-        approval_status: "pending",
-        is_approved: false,
-        created_at: new Date().toISOString(),
-      };
-
-      // 3. GỌI API ROUTE BACKEND VỚI SERVICE ROLE ĐỂ VƯỢT QUA RLS CỦA SUPABASE
-      let apiSaved = false;
       try {
-        const res = await fetch("/api/admin/data", {
+        const res = await fetch("/api/auth/register", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            action: "register_profile",
-            profileData: studentPayload,
+            fullName: fullNameTrim,
+            email: emailTrim,
+            phone: phoneTrim,
+            password: formData.password,
+            school: schoolTrim,
+            grade: formData.grade,
+            learningMode: formData.learningMode,
           }),
         });
-        if (res.ok) {
-          apiSaved = true;
+
+        const payload = await res.json().catch(() => ({}));
+
+        if (res.ok && payload?.success) {
+          setIsSuccess(true);
+          return;
         }
-      } catch (err) {
-        console.warn("Lỗi kết nối /api/admin/data:", err);
-      }
 
-      // 4. NẾU API ROUTE CHƯA HỖ TRỢ, TIẾN HÀNH GHI TRỰC TIẾP CẢ 2 BẢNG (STUDENTS & PROFILES)
-      if (!apiSaved) {
-        const insertPromises: Promise<any>[] = [];
-
-        // Ghi vào bảng students
-        insertPromises.push(
-          Promise.resolve(supabase.from("students").upsert([studentPayload]))
-        );
-
-        // Ghi vào bảng profiles
-        insertPromises.push(
-          Promise.resolve(supabase.from("profiles").upsert([studentPayload]))
-        );
-
-        const results = await Promise.allSettled(insertPromises);
-        const hasSuccess = results.some(
-          (r) => r.status === "fulfilled" && !(r as any).value?.error
-        );
-
-        if (!hasSuccess) {
-          console.warn("Lưu trực tiếp Client có cảnh báo RLS:", results);
+        if (res.status === 503 || payload?.code === "MISSING_SERVICE_ROLE") {
+          shouldFallbackToClient = true;
+        } else {
+          throw new Error(
+            payload?.error || "Đăng ký không thành công. Vui lòng thử lại!"
+          );
+        }
+      } catch (apiErr: any) {
+        if (!shouldFallbackToClient) {
+          throw apiErr;
         }
       }
 
-      setIsSuccess(true);
+      // 2. Fallback phía client nếu server chưa cấu hình SUPABASE_SERVICE_ROLE_KEY
+      if (shouldFallbackToClient) {
+        const { data: authData, error: authError } = await supabase.auth.signUp(
+          {
+            email: emailTrim,
+            password: formData.password,
+            options: {
+              data: {
+                full_name: fullNameTrim,
+                role: "student",
+                approval_status: "pending",
+                status: "pending",
+                is_approved: false,
+              },
+            },
+          }
+        );
+
+        if (authError) {
+          const msg = String(authError.message || "");
+          if (/already\s*(been\s*)?registered|already\s*exists/i.test(msg)) {
+            throw new Error(
+              "Email này đã được đăng ký. Vui lòng đăng nhập hoặc dùng email khác!"
+            );
+          }
+          throw new Error(msg || "Không thể khởi tạo tài khoản.");
+        }
+
+        const userId = authData.user?.id;
+        if (!userId) {
+          throw new Error("Không thể khởi tạo tài khoản. Vui lòng thử lại!");
+        }
+
+        const nowIso = new Date().toISOString();
+        const profilePayload = {
+          id: userId,
+          full_name: fullNameTrim,
+          email: emailTrim,
+          phone: phoneTrim,
+          phone_number: phoneTrim,
+          school: schoolTrim,
+          grade: formData.grade,
+          role: "student",
+          learning_mode: formData.learningMode,
+          study_mode: formData.learningMode,
+          status: "pending",
+          approval_status: "pending",
+          is_approved: false,
+          is_locked: false,
+          created_at: nowIso,
+          updated_at: nowIso,
+        };
+
+        const { error: profileError } = await supabase
+          .from("profiles")
+          .upsert(profilePayload, { onConflict: "id" });
+
+        if (profileError) {
+          throw new Error(
+            `Không thể lưu hồ sơ học viên vào hệ thống: ${profileError.message}`
+          );
+        }
+
+        setIsSuccess(true);
+      }
     } catch (err: any) {
-      setErrorMessage(err.message || "Đăng ký không thành công. Vui lòng kiểm tra lại!");
+      setErrorMessage(
+        err?.message || "Đăng ký không thành công. Vui lòng kiểm tra lại!"
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -152,42 +177,69 @@ export default function RegisterPage() {
 
   if (isSuccess) {
     return (
-      <div className="min-h-screen w-full bg-[#F8FAFC] flex items-center justify-center p-4 font-sans select-none text-slate-800">
-        <div className="w-full max-w-md bg-white rounded-3xl border border-slate-200/90 p-8 shadow-xl text-center space-y-5 animate-in zoom-in-95 duration-200">
-          <div className="w-16 h-16 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto border border-emerald-200">
-            <CheckCircle2 className="w-8 h-8" />
+      <div className="min-h-screen w-full bg-[#F1F5F9] flex items-center justify-center p-4 text-slate-800">
+        <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-6 sm:p-7 max-w-md w-full space-y-5 text-center">
+          <div className="w-12 h-12 rounded-xl bg-blue-50 text-[#1D4ED8] flex items-center justify-center mx-auto border border-blue-200">
+            <CheckCircle2 className="w-6 h-6" />
           </div>
 
           <div className="space-y-1">
-            <h2 className="text-xl font-black text-slate-900">Đăng Ký Thành Công!</h2>
-            <p className="text-xs text-slate-500">
-              Hồ sơ đã được gửi lên hệ thống và đang ở trạng thái <strong>Chờ xét duyệt</strong>.
+            <h2 className="text-xl font-bold text-slate-900 tracking-tight">
+              Đăng ký thành công
+            </h2>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Hồ sơ của bạn đã được ghi nhận và đang ở trạng thái{" "}
+              <strong className="text-slate-800">Chờ xét duyệt</strong>.
             </p>
           </div>
 
-          <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 text-left text-xs space-y-1.5 font-medium text-slate-600">
-            <p><strong>Họ và tên:</strong> {formData.fullName}</p>
-            <p><strong>Email:</strong> {formData.email}</p>
-            <p><strong>Số điện thoại:</strong> {formData.phone || "Chưa cập nhật"}</p>
-            <p><strong>Trường & Khối:</strong> {formData.school || "THPT"} - {formData.grade}</p>
-            <p>
-              <strong>Hình thức:</strong>{" "}
-              <span className={formData.learningMode === "offline" ? "text-purple-700 font-bold" : "text-blue-700 font-bold"}>
-                {formData.learningMode === "offline" ? "Lớp Offline" : "Lớp Online"}
+          <div className="p-4 bg-[#F8FAFC] rounded-xl border border-slate-200/90 text-left text-xs space-y-1.5 text-slate-600">
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-500">Họ và tên</span>
+              <span className="font-semibold text-slate-900 text-right">
+                {formData.fullName}
               </span>
-            </p>
-            <p>
-              <strong>Trạng thái:</strong>{" "}
-              <span className="text-amber-600 font-bold">Chờ duyệt từ Ban Giám Khảo</span>
-            </p>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-500">Email</span>
+              <span className="font-semibold text-slate-900 text-right truncate">
+                {formData.email}
+              </span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-500">Số điện thoại</span>
+              <span className="font-semibold text-slate-900 text-right">
+                {formData.phone || "Chưa cập nhật"}
+              </span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-500">Trường &amp; Khối</span>
+              <span className="font-semibold text-slate-900 text-right">
+                {formData.school || "THPT"} - {formData.grade}
+              </span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-500">Hình thức</span>
+              <span className="font-semibold text-[#1D4ED8] text-right">
+                {formData.learningMode === "offline"
+                  ? "Lớp Offline"
+                  : "Lớp Online"}
+              </span>
+            </div>
+            <div className="flex justify-between gap-2 pt-1 border-t border-slate-200/70">
+              <span className="text-slate-500">Trạng thái</span>
+              <span className="font-semibold text-slate-800 text-right">
+                Chờ duyệt từ giáo viên
+              </span>
+            </div>
           </div>
 
           <Link
             href="/"
-            className="w-full py-3 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-bold text-xs rounded-xl shadow-md transition flex items-center justify-center gap-2 cursor-pointer"
+            className="w-full py-2.5 bg-[#1D4ED8] hover:bg-blue-800 text-white font-semibold text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <span>Về trang đăng nhập</span>
-            <ArrowRight className="w-4 h-4" />
+            <ArrowRight className="w-3.5 h-3.5" />
           </Link>
         </div>
       </div>
@@ -195,78 +247,79 @@ export default function RegisterPage() {
   }
 
   return (
-    <div className="min-h-screen w-full bg-[#F8FAFC] flex items-center justify-center p-4 sm:p-6 font-sans select-none text-slate-800">
-      <div className="w-full max-w-lg bg-white rounded-3xl border border-slate-200/90 p-8 sm:p-10 shadow-xl space-y-6">
-        <div className="text-center space-y-2">
-          <div className="w-12 h-12 bg-[#1D4ED8] rounded-2xl mx-auto flex items-center justify-center text-white shadow-sm shadow-blue-600/30 mb-2">
-            <GraduationCap className="w-6 h-6" />
-          </div>
-          <div>
-            <h1 className="text-2xl font-black text-slate-900 tracking-tight">
-              Đăng Ký Học Viên TCT
-            </h1>
-            <p className="text-xs text-slate-500 font-medium mt-0.5">
-              Tạo tài khoản học tập & luyện thi trực tuyến
-            </p>
-          </div>
+    <div className="min-h-screen w-full bg-[#F1F5F9] flex items-center justify-center p-4 text-slate-800">
+      <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-6 sm:p-7 max-w-md w-full space-y-4">
+        <div className="space-y-0.5 text-left">
+          <h1 className="text-xl font-bold text-slate-900 tracking-tight">
+            Đăng ký học viên TCT
+          </h1>
+          <p className="text-xs text-slate-500">
+            Tạo tài khoản học tập &amp; luyện thi trực tuyến
+          </p>
         </div>
 
         {errorMessage && (
-          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
+          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{errorMessage}</span>
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4 text-left">
+        <form onSubmit={handleSubmit} className="space-y-3.5 text-left">
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5">
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
               Họ và tên học sinh <span className="text-rose-500">*</span>
             </label>
             <div className="relative">
-              <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <User className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 required
                 type="text"
                 placeholder="VD: Nguyễn Văn An"
                 value={formData.fullName}
-                onChange={e => setFormData({ ...formData, fullName: e.target.value })}
-                className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#1D4ED8] focus:bg-white transition"
+                onChange={(e) =>
+                  setFormData({ ...formData, fullName: e.target.value })
+                }
+                className="w-full pl-9 pr-3 py-2 bg-[#F8FAFC] border border-slate-200/90 rounded-xl text-xs font-medium text-slate-800 outline-none focus:border-[#1D4ED8] focus:bg-white transition"
               />
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Email tài khoản <span className="text-rose-500">*</span>
               </label>
               <div className="relative">
-                <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   required
                   type="email"
                   placeholder="an.nguyen@gmail.com"
                   value={formData.email}
-                  onChange={e => setFormData({ ...formData, email: e.target.value })}
-                  className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#1D4ED8] focus:bg-white transition"
+                  onChange={(e) =>
+                    setFormData({ ...formData, email: e.target.value })
+                  }
+                  className="w-full pl-9 pr-3 py-2 bg-[#F8FAFC] border border-slate-200/90 rounded-xl text-xs font-medium text-slate-800 outline-none focus:border-[#1D4ED8] focus:bg-white transition"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Số điện thoại / Zalo <span className="text-rose-500">*</span>
               </label>
               <div className="relative">
-                <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <Phone className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   required
                   type="tel"
                   placeholder="0912345678"
                   value={formData.phone}
-                  onChange={e => setFormData({ ...formData, phone: e.target.value })}
-                  className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#1D4ED8] focus:bg-white transition"
+                  onChange={(e) =>
+                    setFormData({ ...formData, phone: e.target.value })
+                  }
+                  className="w-full pl-9 pr-3 py-2 bg-[#F8FAFC] border border-slate-200/90 rounded-xl text-xs font-medium text-slate-800 outline-none focus:border-[#1D4ED8] focus:bg-white transition"
                 />
               </div>
             </div>
@@ -274,30 +327,34 @@ export default function RegisterPage() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Trường THPT <span className="text-rose-500">*</span>
               </label>
               <div className="relative">
-                <School className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <School className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   required
                   type="text"
                   placeholder="VD: THPT Lê Quý Đôn"
                   value={formData.school}
-                  onChange={e => setFormData({ ...formData, school: e.target.value })}
-                  className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#1D4ED8] focus:bg-white transition"
+                  onChange={(e) =>
+                    setFormData({ ...formData, school: e.target.value })
+                  }
+                  className="w-full pl-9 pr-3 py-2 bg-[#F8FAFC] border border-slate-200/90 rounded-xl text-xs font-medium text-slate-800 outline-none focus:border-[#1D4ED8] focus:bg-white transition"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Khối lớp
               </label>
               <select
                 value={formData.grade}
-                onChange={e => setFormData({ ...formData, grade: e.target.value })}
-                className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#1D4ED8] focus:bg-white transition cursor-pointer"
+                onChange={(e) =>
+                  setFormData({ ...formData, grade: e.target.value })
+                }
+                className="w-full px-3 py-2 bg-[#F8FAFC] border border-slate-200/90 rounded-xl text-xs font-medium text-slate-800 outline-none focus:border-[#1D4ED8] focus:bg-white transition cursor-pointer"
               >
                 <option value="Lớp 12">Lớp 12</option>
                 <option value="Lớp 11">Lớp 11</option>
@@ -307,43 +364,51 @@ export default function RegisterPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5">
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
               Hình thức học tập <span className="text-rose-500">*</span>
             </label>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
-                onClick={() => setFormData({ ...formData, learningMode: "offline" })}
-                className={`p-3 rounded-2xl border text-left transition flex items-center gap-3 cursor-pointer ${
+                onClick={() =>
+                  setFormData({ ...formData, learningMode: "offline" })
+                }
+                className={`px-3 py-2 rounded-xl border text-left transition flex items-center gap-2.5 cursor-pointer ${
                   formData.learningMode === "offline"
-                    ? "bg-purple-50 border-purple-600 text-purple-700 ring-2 ring-purple-600/20 shadow-xs"
-                    : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
+                    ? "border-[#1D4ED8] bg-blue-50/50 text-[#1D4ED8]"
+                    : "bg-[#F8FAFC] border-slate-200/90 text-slate-600 hover:bg-slate-100/70"
                 }`}
               >
-                <div className={`p-2 rounded-xl ${formData.learningMode === "offline" ? "bg-purple-600 text-white" : "bg-white text-slate-400 border border-slate-200"}`}>
-                  <Users className="w-4 h-4" />
-                </div>
-                <div>
-                  <span className="font-black text-xs block">Lớp Offline</span>
-                  <span className="text-[10px] text-slate-500 block">Tại cơ sở TCT</span>
+                <Users className="w-4 h-4 shrink-0" />
+                <div className="min-w-0">
+                  <span className="font-semibold text-xs block leading-tight">
+                    Lớp Offline
+                  </span>
+                  <span className="text-[10px] text-slate-500 block">
+                    Tại cơ sở TCT
+                  </span>
                 </div>
               </button>
 
               <button
                 type="button"
-                onClick={() => setFormData({ ...formData, learningMode: "online" })}
-                className={`p-3 rounded-2xl border text-left transition flex items-center gap-3 cursor-pointer ${
+                onClick={() =>
+                  setFormData({ ...formData, learningMode: "online" })
+                }
+                className={`px-3 py-2 rounded-xl border text-left transition flex items-center gap-2.5 cursor-pointer ${
                   formData.learningMode === "online"
-                    ? "bg-blue-50 border-[#1D4ED8] text-[#1D4ED8] ring-2 ring-blue-500/20 shadow-xs"
-                    : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
+                    ? "border-[#1D4ED8] bg-blue-50/50 text-[#1D4ED8]"
+                    : "bg-[#F8FAFC] border-slate-200/90 text-slate-600 hover:bg-slate-100/70"
                 }`}
               >
-                <div className={`p-2 rounded-xl ${formData.learningMode === "online" ? "bg-[#1D4ED8] text-white" : "bg-white text-slate-400 border border-slate-200"}`}>
-                  <Globe className="w-4 h-4" />
-                </div>
-                <div>
-                  <span className="font-black text-xs block">Lớp Online</span>
-                  <span className="text-[10px] text-slate-500 block">Zoom & Video</span>
+                <Globe className="w-4 h-4 shrink-0" />
+                <div className="min-w-0">
+                  <span className="font-semibold text-xs block leading-tight">
+                    Lớp Online
+                  </span>
+                  <span className="text-[10px] text-slate-500 block">
+                    Zoom &amp; Video
+                  </span>
                 </div>
               </button>
             </div>
@@ -351,35 +416,54 @@ export default function RegisterPage() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Mật khẩu <span className="text-rose-500">*</span>
               </label>
               <div className="relative">
-                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   required
-                  type="password"
+                  type={showPassword ? "text" : "password"}
                   placeholder="Tối thiểu 6 ký tự"
                   value={formData.password}
-                  onChange={e => setFormData({ ...formData, password: e.target.value })}
-                  className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#1D4ED8] focus:bg-white transition"
+                  onChange={(e) =>
+                    setFormData({ ...formData, password: e.target.value })
+                  }
+                  className="w-full pl-9 pr-9 py-2 bg-[#F8FAFC] border border-slate-200/90 rounded-xl text-xs font-medium text-slate-800 outline-none focus:border-[#1D4ED8] focus:bg-white transition"
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 cursor-pointer"
+                  aria-label={showPassword ? "Ẩn mật khẩu" : "Hiện mật khẩu"}
+                >
+                  {showPassword ? (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <Eye className="w-3.5 h-3.5" />
+                  )}
+                </button>
               </div>
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Nhập lại mật khẩu <span className="text-rose-500">*</span>
               </label>
               <div className="relative">
-                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   required
-                  type="password"
+                  type={showPassword ? "text" : "password"}
                   placeholder="Xác nhận mật khẩu"
                   value={formData.confirmPassword}
-                  onChange={e => setFormData({ ...formData, confirmPassword: e.target.value })}
-                  className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#1D4ED8] focus:bg-white transition"
+                  onChange={(e) =>
+                    setFormData({
+                      ...formData,
+                      confirmPassword: e.target.value,
+                    })
+                  }
+                  className="w-full pl-9 pr-3 py-2 bg-[#F8FAFC] border border-slate-200/90 rounded-xl text-xs font-medium text-slate-800 outline-none focus:border-[#1D4ED8] focus:bg-white transition"
                 />
               </div>
             </div>
@@ -388,26 +472,29 @@ export default function RegisterPage() {
           <button
             type="submit"
             disabled={isSubmitting}
-            className="w-full py-3 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-bold text-xs sm:text-sm rounded-xl shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-70 pt-3"
+            className="w-full py-2.5 bg-[#1D4ED8] hover:bg-blue-800 text-white font-semibold text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
           >
             {isSubmitting ? (
               <>
-                <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 <span>Đang gửi hồ sơ...</span>
               </>
             ) : (
               <>
                 <span>Gửi hồ sơ đăng ký tài khoản</span>
-                <ArrowRight className="w-4 h-4" />
+                <ArrowRight className="w-3.5 h-3.5" />
               </>
             )}
           </button>
         </form>
 
-        <div className="pt-2 border-t border-slate-100 text-center">
-          <p className="text-xs text-slate-500 font-medium">
+        <div className="pt-3 border-t border-slate-100 text-center">
+          <p className="text-xs text-slate-500">
             Đã có tài khoản?{" "}
-            <Link href="/" className="font-bold text-[#1D4ED8] hover:underline cursor-pointer">
+            <Link
+              href="/"
+              className="font-semibold text-[#1D4ED8] hover:underline cursor-pointer"
+            >
               Đăng nhập ngay
             </Link>
           </p>
