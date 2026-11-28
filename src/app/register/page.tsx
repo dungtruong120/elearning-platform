@@ -117,14 +117,33 @@ export default function RegisterPage() {
         updated_at: nowIso,
       };
 
-      const { error: profileError } = await supabase
+      const { data: existingProfile } = await supabase
         .from("profiles")
-        .upsert(profilePayload, { onConflict: "id" });
+        .select("id")
+        .eq("id", userId)
+        .maybeSingle();
 
-      if (profileError) {
-        throw new Error(
-          `Không thể lưu hồ sơ học viên vào hệ thống: ${profileError.message}`
-        );
+      if (existingProfile?.id) {
+        const { error: updateError } = await supabase
+          .from("profiles")
+          .update(profilePayload)
+          .eq("id", userId);
+
+        if (updateError) {
+          throw new Error(
+            `Không thể cập nhật hồ sơ học viên: ${updateError.message}`
+          );
+        }
+      } else {
+        const { error: insertError } = await supabase
+          .from("profiles")
+          .insert([profilePayload]);
+
+        if (insertError) {
+          throw new Error(
+            `Không thể lưu hồ sơ học viên vào hệ thống: ${insertError.message}`
+          );
+        }
       }
 
       setIsSuccess(true);
