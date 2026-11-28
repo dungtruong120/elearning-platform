@@ -36,6 +36,30 @@ export default function RegisterPage() {
   const [errorMessage, setErrorMessage] = useState("");
   const [isSuccess, setIsSuccess] = useState(false);
 
+  const generateNextStudentCode = async (): Promise<string> => {
+    try {
+      const { data } = await supabase
+        .from("profiles")
+        .select("student_code");
+
+      let maxCodeNum = 0;
+      if (Array.isArray(data)) {
+        data.forEach((row: any) => {
+          const digits = String(row?.student_code || "").replace(/\D/g, "");
+          if (digits) {
+            const num = parseInt(digits, 10);
+            if (!isNaN(num) && num > maxCodeNum) {
+              maxCodeNum = num;
+            }
+          }
+        });
+      }
+      return String(maxCodeNum + 1).padStart(6, "0");
+    } catch {
+      return String(Date.now()).slice(-6);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage("");
@@ -97,7 +121,9 @@ export default function RegisterPage() {
         throw new Error("Không thể khởi tạo tài khoản. Vui lòng thử lại!");
       }
 
+      const nextStudentCode = await generateNextStudentCode();
       const nowIso = new Date().toISOString();
+
       const profilePayload = {
         id: userId,
         full_name: fullNameTrim,
@@ -107,6 +133,7 @@ export default function RegisterPage() {
         school: schoolTrim,
         grade: formData.grade,
         role: "student",
+        student_code: nextStudentCode,
         learning_mode: formData.learningMode,
         study_mode: formData.learningMode,
         status: "pending",
