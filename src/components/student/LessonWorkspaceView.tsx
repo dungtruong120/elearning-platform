@@ -28,8 +28,7 @@ import {
   Sparkles,
   X,
   Send,
-  ImagePlus,
-  AlertCircle
+  ImagePlus
 } from "lucide-react";
 import katex from "katex";
 import "katex/dist/katex.min.css";
@@ -173,6 +172,61 @@ function formatSeconds(sec: number): string {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
+/**
+ * Nén ảnh qua canvas về maxWidth = 1024px (JPEG 0.8) để tiết kiệm token và băng thông
+ */
+function compressImageToJpegBase64(
+  fileOrBlob: Blob,
+  maxWidth = 1024,
+  quality = 0.8
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(fileOrBlob);
+    const img = new Image();
+
+    img.onload = () => {
+      try {
+        const srcW = img.naturalWidth || img.width || 1024;
+        const srcH = img.naturalHeight || img.height || 768;
+        const scale = srcW > maxWidth ? maxWidth / srcW : 1;
+
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(srcW * scale));
+        canvas.height = Math.max(1, Math.round(srcH * scale));
+
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          throw new Error("Không khởi tạo được canvas nén ảnh.");
+        }
+
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+        const compressed = canvas.toDataURL("image/jpeg", quality);
+        URL.revokeObjectURL(objectUrl);
+        resolve(compressed);
+      } catch (err) {
+        URL.revokeObjectURL(objectUrl);
+        reject(err);
+      }
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === "string") resolve(reader.result);
+        else reject(new Error("Không đọc được file ảnh."));
+      };
+      reader.onerror = () => reject(new Error("Không đọc được file ảnh."));
+      reader.readAsDataURL(fileOrBlob);
+    };
+
+    img.src = objectUrl;
+  });
+}
+
 function sanitizeAiLatex(tex: string): string {
   if (!tex) return "";
   return String(tex)
@@ -308,10 +362,7 @@ export function LessonWorkspaceView({
   const [aiMessages, setAiMessages] = useState<VideoAiMessage[]>([]);
   const [aiInputText, setAiInputText] = useState<string>("");
   const [aiDraftImageBase64, setAiDraftImageBase64] = useState<string | null>(null);
-  const [aiDraftImageMimeType, setAiDraftImageMimeType] = useState<string>("image/jpeg");
   const [isAiLoading, setIsAiLoading] = useState<boolean>(false);
-  const [isCapturingScreen, setIsCapturingScreen] = useState<boolean>(false);
-  const [captureNotice, setCaptureNotice] = useState<string | null>(null);
   const aiFileInputRef = useRef<HTMLInputElement | null>(null);
   const aiChatEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -711,106 +762,32 @@ export function LessonWorkspaceView({
     revealControlsTemporarily();
   }, [revealControlsTemporarily]);
 
-  // CHỤP MÀN HÌNH BÀI GIẢNG (SCREEN CAPTURE API) & MỞ NGĂN CHAT AI
-  const handleCaptureScreenForAi = useCallback(async () => {
-    setCaptureNotice(null);
-
-    if (
-      typeof navigator === "undefined" ||
-      !navigator.mediaDevices ||
-      typeof navigator.mediaDevices.getDisplayMedia !== "function"
-    ) {
-      setIsAiDrawerOpen(true);
-      setCaptureNotice(
-        "Trình duyệt hoặc thiết bị hiện tại chưa hỗ trợ chụp màn hình tự động. Em hãy bấm Win + Shift + S (hoặc Cmd + Shift + 4 trên Mac), rồi bấm Ctrl + V để dán thẳng ảnh vào khung chat."
-      );
-      return;
-    }
-
-    setIsCapturingScreen(true);
-    let stream: MediaStream | null = null;
-
+  // HỖ TRỢ DÁN ẢNH TRỰC TIẾP (CTRL + V) + TỰ ĐỘNG NÉN <= 1024px (JPEG 0.8)
+  const attachCompressedImage = useCallback(async (fileOrBlob: Blob) => {
     try {
-      stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { preferCurrentTab: true } as any,
-        audio: false
-      });
-
-      const videoEl = document.createElement("video");
-      videoEl.srcObject = stream;
-      videoEl.muted = true;
-      videoEl.playsInline = true;
-
-      await new Promise<void>((resolve, reject) => {
-        videoEl.onloadedmetadata = () => resolve();
-        videoEl.onerror = () => reject(new Error("Không đọc được khung hình video."));
-      });
-
-      await videoEl.play();
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
-
-      const srcW = videoEl.videoWidth || 1280;
-      const srcH = videoEl.videoHeight || 720;
-      const maxWidth = 1280;
-      const scale = srcW > maxWidth ? maxWidth / srcW : 1;
-
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.round(srcW * scale);
-      canvas.height = Math.round(srcH * scale);
-
-      const ctx = canvas.getContext("2d");
-      if (!ctx) {
-        throw new Error("Không khởi tạo được canvas chụp màn hình.");
-      }
-
-      ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
-      const jpegDataUrl = canvas.toDataURL("image/jpeg", 0.85);
-
-      stream.getTracks().forEach((track) => track.stop());
-      stream = null;
-
-      setAiDraftImageBase64(jpegDataUrl);
-      setAiDraftImageMimeType("image/jpeg");
-      setIsAiDrawerOpen(true);
-    } catch (err: any) {
-      if (stream) {
-        stream.getTracks().forEach((track) => track.stop());
-      }
-      const errName = String(err?.name || "");
-      if (errName !== "NotAllowedError" && errName !== "AbortError") {
-        setIsAiDrawerOpen(true);
-        setCaptureNotice(
-          "Không chụp được màn hình tự động. Em có thể bấm Win + Shift + S rồi dán thẳng bằng Ctrl + V vào ô chat."
-        );
-      }
-    } finally {
-      setIsCapturingScreen(false);
+      const compressedDataUrl = await compressImageToJpegBase64(fileOrBlob, 1024, 0.8);
+      setAiDraftImageBase64(compressedDataUrl);
+    } catch (err) {
+      console.warn("Lỗi nén ảnh đính kèm:", err);
     }
   }, []);
 
-  // HỖ TRỢ DÁN ẢNH TRỰC TIẾP (CTRL + V) KHI NGĂN CHAT AI ĐANG MỞ
-  const readClipboardImage = useCallback((clipboardData: DataTransfer | null) => {
-    if (!clipboardData?.items) return false;
-    for (let i = 0; i < clipboardData.items.length; i++) {
-      const item = clipboardData.items[i];
-      if (item.type && item.type.startsWith("image/")) {
-        const file = item.getAsFile();
-        if (!file) continue;
-        const mime = file.type || "image/png";
-        const reader = new FileReader();
-        reader.onload = () => {
-          if (typeof reader.result === "string") {
-            setAiDraftImageBase64(reader.result);
-            setAiDraftImageMimeType(mime);
-            setCaptureNotice(null);
-          }
-        };
-        reader.readAsDataURL(file);
-        return true;
+  const readClipboardImage = useCallback(
+    (clipboardData: DataTransfer | null) => {
+      if (!clipboardData?.items) return false;
+      for (let i = 0; i < clipboardData.items.length; i++) {
+        const item = clipboardData.items[i];
+        if (item.type && item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (!file) continue;
+          attachCompressedImage(file);
+          return true;
+        }
       }
-    }
-    return false;
-  }, []);
+      return false;
+    },
+    [attachCompressedImage]
+  );
 
   useEffect(() => {
     if (!isAiDrawerOpen) return;
@@ -833,16 +810,7 @@ export function LessonWorkspaceView({
   const handleAiFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const mime = file.type || "image/jpeg";
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        setAiDraftImageBase64(reader.result);
-        setAiDraftImageMimeType(mime);
-        setCaptureNotice(null);
-      }
-    };
-    reader.readAsDataURL(file);
+    attachCompressedImage(file);
     e.target.value = "";
   };
 
@@ -853,7 +821,6 @@ export function LessonWorkspaceView({
 
     const timestampStr = formatSeconds(currentVideoTime);
     const attachedImg = aiDraftImageBase64;
-    const attachedMime = aiDraftImageMimeType || "image/jpeg";
 
     const userMsg: VideoAiMessage = {
       id: "vu-" + Date.now(),
@@ -867,7 +834,6 @@ export function LessonWorkspaceView({
 
     if (customPrompt === undefined) setAiInputText("");
     setAiDraftImageBase64(null);
-    setCaptureNotice(null);
     setAiMessages((prev) => [...prev, userMsg]);
     setIsAiLoading(true);
 
@@ -885,7 +851,7 @@ export function LessonWorkspaceView({
             text: m.text
           })),
           imageBase64: attachedImg || undefined,
-          imageMimeType: attachedMime
+          imageMimeType: "image/jpeg"
         })
       });
 
@@ -1258,9 +1224,9 @@ export function LessonWorkspaceView({
               </button>
             </div>
 
-            {/* KHUNG VIDEO: CUSTOM YOUTUBE PLAYER SẠCH SẼ HOẶC GOOGLE DRIVE IFRAME */}
+            {/* KHUNG VIDEO: CUSTOM YOUTUBE PLAYER (OVERSCAN CROP) HOẶC GOOGLE DRIVE IFRAME */}
             {youtubeVideoId ? (
-              <div className="space-y-2.5">
+              <div className="space-y-2">
                 <div
                   ref={playerContainerRef}
                   onMouseMove={revealControlsTemporarily}
@@ -1268,20 +1234,20 @@ export function LessonWorkspaceView({
                   onTouchStart={revealControlsTemporarily}
                   className="aspect-video bg-slate-950 rounded-xl overflow-hidden relative select-none group border border-slate-200/90"
                 >
-                  {/* Vùng gắn YouTube IFrame API (chặn click trực tiếp vào iframe) */}
+                  {/* Vùng gắn YouTube IFrame API với Overscan Crop che sạch lớp phủ trên/dưới */}
                   <div
                     ref={ytHostRef}
-                    className="w-full h-full pointer-events-none"
+                    className="absolute inset-x-0 -top-[62px] h-[calc(100%+124px)] pointer-events-none"
                   />
 
-                  {/* Lớp phủ bắt click Play/Pause (chặn triệt để lớp phủ gợi ý YouTube) */}
+                  {/* Lớp phủ bắt click Play/Pause */}
                   <div
                     onClick={togglePlayPause}
                     className="absolute inset-0 z-10 cursor-pointer flex items-center justify-center"
                   >
                     {!isPlaying && !isVideoLoading && (
-                      <div className="w-14 h-14 rounded-full bg-[#1D4ED8]/90 hover:bg-[#1D4ED8] text-white flex items-center justify-center transition-transform hover:scale-105 shadow-xs">
-                        <Play className="w-6 h-6 fill-white ml-0.5" />
+                      <div className="w-12 h-12 rounded-full bg-slate-900/75 text-white border border-white/20 backdrop-blur-xs flex items-center justify-center transition-transform hover:scale-105">
+                        <Play className="w-5 h-5 fill-white ml-0.5" />
                       </div>
                     )}
                   </div>
@@ -1306,7 +1272,7 @@ export function LessonWorkspaceView({
                     }`}
                   >
                     {/* Thanh tua tiến độ */}
-                    <div className="relative flex items-center mb-2 group/seek">
+                    <div className="relative flex items-center mb-2">
                       <div className="w-full h-1.5 bg-white/25 rounded-full overflow-hidden relative">
                         <div
                           className="h-full bg-[#1D4ED8] rounded-full transition-[width] duration-100"
@@ -1403,12 +1369,11 @@ export function LessonWorkspaceView({
 
                         <button
                           type="button"
-                          disabled={isCapturingScreen}
-                          onClick={handleCaptureScreenForAi}
-                          className="px-2 py-1 rounded-md bg-[#1D4ED8] hover:bg-blue-700 text-white text-[11px] font-semibold transition flex items-center gap-1 cursor-pointer disabled:opacity-60"
-                          title="Chụp màn hình bài giảng và hỏi Trợ giảng AI"
+                          onClick={() => setIsAiDrawerOpen(true)}
+                          className="px-2 py-1 rounded-md bg-[#1D4ED8] hover:bg-blue-700 text-white text-[11px] font-semibold transition flex items-center gap-1 cursor-pointer"
+                          title="Mở Trợ giảng AI để dán ảnh bài giảng và hỏi đáp"
                         >
-                          <Camera className="w-3.5 h-3.5" />
+                          <Sparkles className="w-3.5 h-3.5" />
                           <span className="hidden sm:inline">Hỏi AI</span>
                         </button>
 
@@ -1429,7 +1394,7 @@ export function LessonWorkspaceView({
                   </div>
                 </div>
 
-                {/* Thanh hành động nhỏ gọn ngay dưới khung video */}
+                {/* Thanh trạng thái nhỏ gọn ngay dưới khung video */}
                 <div className="flex flex-wrap items-center justify-between gap-2 px-1">
                   <span className="text-[11px] text-slate-500 font-medium">
                     Đang xem tại mốc{" "}
@@ -1440,21 +1405,16 @@ export function LessonWorkspaceView({
                   </span>
                   <button
                     type="button"
-                    disabled={isCapturingScreen}
-                    onClick={handleCaptureScreenForAi}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50/50 text-[#1D4ED8] border border-slate-200/90 text-xs font-semibold transition cursor-pointer disabled:opacity-60"
+                    onClick={() => setIsAiDrawerOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50/50 text-[#1D4ED8] border border-slate-200/90 text-xs font-semibold transition cursor-pointer"
                   >
-                    {isCapturingScreen ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Camera className="w-3.5 h-3.5" />
-                    )}
-                    <span>Chụp màn hình &amp; Hỏi AI</span>
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Hỏi Gia sư AI (Dán ảnh Ctrl + V)</span>
                   </button>
                 </div>
               </div>
             ) : fallbackEmbedUrl ? (
-              <div className="space-y-2.5">
+              <div className="space-y-2">
                 <div className="bg-slate-100/80 border border-slate-200/90 rounded-xl overflow-hidden aspect-video w-full relative flex items-center justify-center">
                   {isVideoLoading && (
                     <div className="absolute inset-0 bg-slate-100/90 flex flex-col items-center justify-center text-slate-500 gap-2 z-10">
@@ -1477,16 +1437,11 @@ export function LessonWorkspaceView({
                 <div className="flex items-center justify-end px-1">
                   <button
                     type="button"
-                    disabled={isCapturingScreen}
-                    onClick={handleCaptureScreenForAi}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50/50 text-[#1D4ED8] border border-slate-200/90 text-xs font-semibold transition cursor-pointer disabled:opacity-60"
+                    onClick={() => setIsAiDrawerOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50/50 text-[#1D4ED8] border border-slate-200/90 text-xs font-semibold transition cursor-pointer"
                   >
-                    {isCapturingScreen ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Camera className="w-3.5 h-3.5" />
-                    )}
-                    <span>Chụp màn hình &amp; Hỏi AI</span>
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Hỏi Gia sư AI (Dán ảnh Ctrl + V)</span>
                   </button>
                 </div>
               </div>
@@ -2032,9 +1987,9 @@ export function LessonWorkspaceView({
         </div>
       </main>
 
-      {/* 3. NGĂN CHAT TRỢ GIẢNG AI (VIDEO_QA) GỌN NHẸ GÓC DƯỚI PHẢI */}
+      {/* 3. NGĂN CHAT TRỢ GIẢNG AI (VIDEO_QA) CỐ ĐỊNH GÓC DƯỚI PHẢI */}
       {isAiDrawerOpen && (
-        <div className="fixed bottom-3 left-3 right-3 h-[62vh] sm:left-auto sm:bottom-4 sm:right-4 sm:w-[380px] sm:h-[500px] z-[150] bg-white rounded-2xl border border-slate-200/90 shadow-xs flex flex-col overflow-hidden text-left">
+        <div className="fixed bottom-4 right-4 left-4 sm:left-auto sm:w-[370px] max-w-[calc(100vw-2rem)] h-[480px] max-h-[82vh] z-[150] bg-white rounded-2xl border border-slate-200/90 shadow-lg flex flex-col overflow-hidden text-left">
           {/* Header ngăn chat AI */}
           <div className="bg-white border-b border-slate-200/90 px-3.5 py-2.5 flex items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-2 min-w-0">
@@ -2064,12 +2019,11 @@ export function LessonWorkspaceView({
             <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
               <button
                 type="button"
-                disabled={isCapturingScreen}
-                onClick={handleCaptureScreenForAi}
-                className="px-2.5 py-1 text-[11px] font-semibold rounded-full bg-white border border-slate-200/90 hover:border-blue-300 hover:bg-blue-50/40 text-[#1D4ED8] whitespace-nowrap shrink-0 transition flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                onClick={() => aiFileInputRef.current?.click()}
+                className="px-2.5 py-1 text-[11px] font-semibold rounded-full bg-white border border-slate-200/90 hover:border-blue-300 hover:bg-blue-50/40 text-[#1D4ED8] whitespace-nowrap shrink-0 transition flex items-center gap-1 cursor-pointer"
               >
-                <Camera className="w-3 h-3" />
-                <span>Chụp màn hình</span>
+                <ImagePlus className="w-3 h-3" />
+                <span>Tải ảnh lên</span>
               </button>
               <button
                 type="button"
@@ -2100,22 +2054,14 @@ export function LessonWorkspaceView({
 
           {/* Nội dung hội thoại */}
           <div className="flex-1 overflow-y-auto p-3.5 space-y-3 custom-scrollbar bg-white">
-            {captureNotice && (
-              <div className="p-2.5 rounded-xl bg-[#F8FAFC] border border-slate-200/90 text-[11px] text-slate-600 flex items-start gap-2">
-                <AlertCircle className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0 mt-0.5" />
-                <span className="leading-relaxed">{captureNotice}</span>
-              </div>
-            )}
-
             {aiMessages.length === 0 ? (
               <div className="py-8 text-center space-y-1.5 px-3">
                 <p className="text-[13px] font-semibold text-slate-800">
                   Hỏi đáp trực tiếp theo bài giảng
                 </p>
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  Em có thể bấm <strong>Chụp màn hình</strong>, dán ảnh bằng{" "}
-                  <strong>Ctrl + V</strong> hoặc tải ảnh lên để Trợ giảng AI giải thích ngay tại
-                  mốc video đang xem.
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  Cắt ảnh đoạn bài giảng (Win + Shift + S) rồi nhấn Ctrl + V dán vào đây, hoặc bấm
+                  biểu tượng ảnh để tải lên.
                 </p>
               </div>
             ) : (
@@ -2173,7 +2119,7 @@ export function LessonWorkspaceView({
                     Đã đính kèm ảnh bài giảng
                   </p>
                   <p className="text-[10px] text-slate-400">
-                    Mốc {formatSeconds(currentVideoTime)}
+                    Mốc {formatSeconds(currentVideoTime)} • Đã tối ưu dung lượng
                   </p>
                 </div>
                 <button
@@ -2201,15 +2147,6 @@ export function LessonWorkspaceView({
                 onChange={handleAiFileSelected}
                 className="hidden"
               />
-              <button
-                type="button"
-                disabled={isCapturingScreen}
-                onClick={handleCaptureScreenForAi}
-                className="p-2 rounded-lg border border-slate-200/90 bg-[#F8FAFC] hover:bg-slate-100 text-slate-600 hover:text-[#1D4ED8] transition cursor-pointer shrink-0 disabled:opacity-50"
-                title="Chụp màn hình bài giảng"
-              >
-                <Camera className="w-4 h-4" />
-              </button>
 
               <button
                 type="button"
@@ -2228,7 +2165,7 @@ export function LessonWorkspaceView({
                   const handled = readClipboardImage(e.clipboardData);
                   if (handled) e.preventDefault();
                 }}
-                placeholder="Hỏi về đoạn bài giảng này (Ctrl+V dán ảnh)..."
+                placeholder="Hỏi về đoạn bài giảng (Ctrl+V dán ảnh)..."
                 className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-200/90 bg-[#F8FAFC] focus:bg-white focus:border-[#1D4ED8] text-xs text-slate-800 outline-none"
               />
 
