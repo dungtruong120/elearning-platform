@@ -9,13 +9,6 @@ import {
   BookOpen,
   Clock,
   Play,
-  Pause,
-  RotateCcw,
-  RotateCw,
-  Volume2,
-  VolumeX,
-  Maximize,
-  Minimize,
   ExternalLink,
   Layers,
   Zap,
@@ -46,8 +39,6 @@ import { supabase } from "@/lib/supabaseClient";
 
 const SafePaperScanModal = PaperScanModal as React.ComponentType<any>;
 
-const PLAYBACK_SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
-
 interface LessonWorkspaceViewProps {
   lesson: any;
   profile?: Profile | null;
@@ -65,111 +56,40 @@ interface VideoAiMessage {
   role: "user" | "assistant";
   text: string;
   imagePreview?: string;
-  timestampLabel?: string;
-}
-
-declare global {
-  interface Window {
-    YT?: any;
-    onYouTubeIframeAPIReady?: () => void;
-  }
-}
-
-let ytApiLoadPromise: Promise<any> | null = null;
-
-function loadYouTubeIframeApi(): Promise<any> {
-  if (typeof window === "undefined") {
-    return Promise.reject(new Error("YouTube IFrame API chỉ hoạt động trên trình duyệt."));
-  }
-  if (window.YT && window.YT.Player) {
-    return Promise.resolve(window.YT);
-  }
-  if (ytApiLoadPromise) {
-    return ytApiLoadPromise;
-  }
-
-  ytApiLoadPromise = new Promise((resolve) => {
-    const prevReady = window.onYouTubeIframeAPIReady;
-    window.onYouTubeIframeAPIReady = () => {
-      if (typeof prevReady === "function") {
-        try {
-          prevReady();
-        } catch {}
-      }
-      resolve(window.YT);
-    };
-
-    const existingScript = document.querySelector(
-      'script[src="https://www.youtube.com/iframe_api"]'
-    );
-    if (!existingScript) {
-      const tag = document.createElement("script");
-      tag.src = "https://www.youtube.com/iframe_api";
-      tag.async = true;
-      document.head.appendChild(tag);
-    } else {
-      const poll = setInterval(() => {
-        if (window.YT && window.YT.Player) {
-          clearInterval(poll);
-          resolve(window.YT);
-        }
-      }, 100);
-    }
-  });
-
-  return ytApiLoadPromise;
 }
 
 /**
- * Trích xuất videoId (11 ký tự) từ các định dạng link YouTube chuẩn
+ * Chuẩn hóa link YouTube hoặc Google Drive sang URL nhúng iframe gốc mượt mà
  */
-function extractYouTubeVideoId(url: string): string | null {
-  if (!url) return null;
+function getEmbedVideoUrl(url: string): string {
+  if (!url) return "";
   try {
     const trimmed = url.trim();
-    const patterns = [
+    const ytPatterns = [
       /(?:youtube\.com\/watch\?(?:.*&)?v=)([a-zA-Z0-9_-]{11})/,
       /(?:youtu\.be\/)([a-zA-Z0-9_-]{11})/,
       /(?:youtube(?:-nocookie)?\.com\/embed\/)([a-zA-Z0-9_-]{11})/,
       /(?:youtube\.com\/shorts\/)([a-zA-Z0-9_-]{11})/
     ];
-    for (const regex of patterns) {
-      const match = trimmed.match(regex);
-      if (match && match[1]) return match[1];
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
 
-/**
- * Chuẩn hóa link Google Drive hoặc link nhúng không phải YouTube sang URL iframe an toàn
- */
-function getFallbackEmbedVideoUrl(url: string): string {
-  if (!url) return "";
-  try {
-    const trimmed = url.trim();
-    if (trimmed.includes("drive.google.com/file/d/")) {
-      const parts = trimmed.split("/file/d/")[1]?.split("/")[0];
-      return `https://drive.google.com/file/d/${parts}/preview`;
+    for (const regex of ytPatterns) {
+      const match = trimmed.match(regex);
+      if (match && match[1]) {
+        return `https://www.youtube.com/embed/${match[1]}?rel=0&modestbranding=1`;
+      }
     }
+
+    if (trimmed.includes("drive.google.com/file/d/")) {
+      const fileId = trimmed.split("/file/d/")[1]?.split("/")[0];
+      if (fileId) {
+        return `https://drive.google.com/file/d/${fileId}/preview`;
+      }
+    }
+
     return trimmed;
   } catch {
     return url;
   }
-}
-
-function formatSeconds(sec: number): string {
-  if (!Number.isFinite(sec) || sec < 0) return "00:00";
-  const total = Math.floor(sec);
-  const hours = Math.floor(total / 3600);
-  const mins = Math.floor((total % 3600) / 60);
-  const secs = total % 60;
-  if (hours > 0) {
-    return `${hours}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
-  }
-  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
 /**
@@ -338,36 +258,8 @@ export function LessonWorkspaceView({
       ? "homework_solution"
       : "lecture"
   );
-  const [isDriveLoading, setIsDriveLoading] = useState<boolean>(true);
   const [selectedLectureIdx, setSelectedLectureIdx] = useState<number>(0);
   const [selectedSolutionIdx, setSelectedSolutionIdx] = useState<number>(0);
-
-  // CUSTOM YOUTUBE PLAYER STATE & REFS
-  const playerContainerRef = useRef<HTMLDivElement | null>(null);
-  const ytHostRef = useRef<HTMLDivElement | null>(null);
-  const ytPlayerRef = useRef<any>(null);
-  const seekBarRef = useRef<HTMLDivElement | null>(null);
-  const hideControlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastTapRef = useRef<{ time: number; side: "left" | "right" | "center" } | null>(null);
-  const singleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const seekFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const [isPlayerReady, setIsPlayerReady] = useState<boolean>(false);
-  const [isBuffering, setIsBuffering] = useState<boolean>(false);
-  const [isPlaying, setIsPlaying] = useState<boolean>(false);
-  const [isMuted, setIsMuted] = useState<boolean>(false);
-  const [currentVideoTime, setCurrentVideoTime] = useState<number>(0);
-  const [videoDuration, setVideoDuration] = useState<number>(0);
-  const [playbackRate, setPlaybackRate] = useState<number>(1);
-  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
-  const [showControls, setShowControls] = useState<boolean>(true);
-  const [doubleTapFeedback, setDoubleTapFeedback] = useState<"left" | "right" | null>(null);
-
-  // 60FPS POINTER SEEKING STATE
-  const [isDraggingSeek, setIsDraggingSeek] = useState<boolean>(false);
-  const [dragSeekTime, setDragSeekTime] = useState<number>(0);
-  const isDraggingSeekRef = useRef<boolean>(false);
-  const dragSeekTimeRef = useRef<number>(0);
 
   // TRỢ GIẢNG AI (VIDEO_QA) STATE & REFS
   const [isAiDrawerOpen, setIsAiDrawerOpen] = useState<boolean>(false);
@@ -387,12 +279,6 @@ export function LessonWorkspaceView({
     }
     setSelectedLectureIdx(0);
     setSelectedSolutionIdx(0);
-    setIsDriveLoading(true);
-    setIsPlayerReady(false);
-    setIsBuffering(false);
-    setCurrentVideoTime(0);
-    setVideoDuration(0);
-    setIsPlaying(false);
   }, [lesson?.id, lectureVideos.length, homeworkSolutionVideos.length]);
 
   const [selectedQuizForEntry, setSelectedQuizForEntry] = useState<any | null>(null);
@@ -510,423 +396,11 @@ export function LessonWorkspaceView({
     selectedSolutionIdx
   ]);
 
-  const youtubeVideoId = useMemo(() => {
-    return currentPlayingVideo?.url ? extractYouTubeVideoId(currentPlayingVideo.url) : null;
+  const currentEmbedUrl = useMemo(() => {
+    return currentPlayingVideo?.url ? getEmbedVideoUrl(currentPlayingVideo.url) : "";
   }, [currentPlayingVideo?.url]);
 
-  const fallbackEmbedUrl = useMemo(() => {
-    if (!currentPlayingVideo?.url || youtubeVideoId) return "";
-    return getFallbackEmbedVideoUrl(currentPlayingVideo.url);
-  }, [currentPlayingVideo?.url, youtubeVideoId]);
-
-  // QUẢN LÝ TỰ ẨN THANH ĐIỀU KHIỂN SAU 2.5 GIÂY KHÔNG DI CHUỘT / CHẠM
-  const scheduleHideControls = useCallback((currentlyPlaying: boolean) => {
-    if (hideControlsTimerRef.current) {
-      clearTimeout(hideControlsTimerRef.current);
-      hideControlsTimerRef.current = null;
-    }
-    if (!currentlyPlaying || isDraggingSeekRef.current) {
-      setShowControls(true);
-      return;
-    }
-    hideControlsTimerRef.current = setTimeout(() => {
-      if (!isDraggingSeekRef.current) {
-        setShowControls(false);
-      }
-    }, 2500);
-  }, []);
-
-  const revealControlsTemporarily = useCallback(() => {
-    setShowControls(true);
-    scheduleHideControls(isPlaying);
-  }, [isPlaying, scheduleHideControls]);
-
-  useEffect(() => {
-    scheduleHideControls(isPlaying);
-    return () => {
-      if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
-    };
-  }, [isPlaying, scheduleHideControls]);
-
-  useEffect(() => {
-    return () => {
-      if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
-      if (seekFeedbackTimerRef.current) clearTimeout(seekFeedbackTimerRef.current);
-    };
-  }, []);
-
-  // KHỞI TẠO & ĐỒNG BỘ CUSTOM YOUTUBE IFRAME API PLAYER (TẮT HOÀN TOÀN PHỤ ĐỀ CC)
-  useEffect(() => {
-    if (!youtubeVideoId) {
-      if (ytPlayerRef.current) {
-        try {
-          ytPlayerRef.current.destroy();
-        } catch {}
-        ytPlayerRef.current = null;
-      }
-      if (ytHostRef.current) {
-        ytHostRef.current.innerHTML = "";
-      }
-      setIsPlayerReady(false);
-      setIsBuffering(false);
-      return;
-    }
-
-    let cancelled = false;
-    setIsPlayerReady(false);
-    setIsBuffering(false);
-    setIsPlaying(false);
-    setCurrentVideoTime(0);
-    setVideoDuration(0);
-    setPlaybackRate(1);
-    setShowControls(true);
-
-    const disableCaptions = (targetPlayer: any) => {
-      try {
-        targetPlayer?.setOption?.("captions", "track", {});
-        targetPlayer?.setOption?.("cc", "track", {});
-        targetPlayer?.unloadModule?.("captions");
-        targetPlayer?.unloadModule?.("cc");
-      } catch {}
-    };
-
-    loadYouTubeIframeApi()
-      .then((YT) => {
-        if (cancelled || !ytHostRef.current || !YT?.Player) return;
-
-        if (ytPlayerRef.current) {
-          try {
-            ytPlayerRef.current.destroy();
-          } catch {}
-          ytPlayerRef.current = null;
-        }
-
-        ytHostRef.current.innerHTML = "";
-        const mountEl = document.createElement("div");
-        mountEl.className = "w-full h-full";
-        ytHostRef.current.appendChild(mountEl);
-
-        const player = new YT.Player(mountEl, {
-          host: "https://www.youtube-nocookie.com",
-          videoId: youtubeVideoId,
-          width: "100%",
-          height: "100%",
-          playerVars: {
-            controls: 0,
-            modestbranding: 1,
-            rel: 0,
-            iv_load_policy: 3,
-            cc_load_policy: 0,
-            disablekb: 1,
-            playsinline: 1,
-            fs: 0,
-            origin: typeof window !== "undefined" ? window.location.origin : undefined
-          },
-          events: {
-            onReady: (event: any) => {
-              if (cancelled) return;
-              disableCaptions(event.target);
-              try {
-                const iframe = event.target.getIframe?.();
-                if (iframe) {
-                  iframe.style.width = "100%";
-                  iframe.style.height = "100%";
-                  iframe.style.pointerEvents = "none";
-                }
-                const dur = Number(event.target.getDuration?.() || 0);
-                if (dur > 0) setVideoDuration(dur);
-                setIsMuted(Boolean(event.target.isMuted?.()));
-              } catch {}
-              setIsPlayerReady(true);
-              setIsBuffering(false);
-            },
-            onApiChange: (event: any) => {
-              if (cancelled) return;
-              disableCaptions(event.target);
-            },
-            onStateChange: (event: any) => {
-              if (cancelled) return;
-              const state = event.data;
-              const YTState = YT.PlayerState || {
-                ENDED: 0,
-                PLAYING: 1,
-                PAUSED: 2,
-                BUFFERING: 3
-              };
-              if (state === YTState.PLAYING) {
-                disableCaptions(event.target);
-                setIsPlaying(true);
-                setIsPlayerReady(true);
-                setIsBuffering(false);
-                try {
-                  const dur = Number(event.target.getDuration?.() || 0);
-                  if (dur > 0) setVideoDuration(dur);
-                } catch {}
-              } else if (state === YTState.PAUSED || state === YTState.ENDED) {
-                setIsPlaying(false);
-                setIsBuffering(false);
-                setShowControls(true);
-              } else if (state === YTState.BUFFERING) {
-                setIsBuffering(true);
-              }
-            }
-          }
-        });
-
-        ytPlayerRef.current = player;
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setIsPlayerReady(true);
-          setIsBuffering(false);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-      if (ytPlayerRef.current) {
-        try {
-          ytPlayerRef.current.destroy();
-        } catch {}
-        ytPlayerRef.current = null;
-      }
-      if (ytHostRef.current) {
-        ytHostRef.current.innerHTML = "";
-      }
-    };
-  }, [youtubeVideoId]);
-
-  // CẬP NHẬT THANH TIẾN ĐỘ VIDEO
-  useEffect(() => {
-    if (!youtubeVideoId) return;
-    const timer = setInterval(() => {
-      const player = ytPlayerRef.current;
-      if (!player || isDraggingSeekRef.current) return;
-      try {
-        if (typeof player.getCurrentTime === "function") {
-          const cur = Number(player.getCurrentTime() || 0);
-          setCurrentVideoTime(cur);
-        }
-        if (typeof player.getDuration === "function") {
-          const dur = Number(player.getDuration() || 0);
-          if (dur > 0) setVideoDuration(dur);
-        }
-      } catch {}
-    }, 250);
-
-    return () => clearInterval(timer);
-  }, [youtubeVideoId]);
-
-  // LẮNG NGHE TRẠNG THÁI FULLSCREEN & MỞ KHÓA XOAY KHI THOÁT FULLSCREEN
-  useEffect(() => {
-    const handleFsChange = () => {
-      const activeFs = Boolean(document.fullscreenElement);
-      setIsFullscreen(activeFs);
-      if (!activeFs) {
-        try {
-          (screen.orientation as any)?.unlock?.();
-        } catch {}
-      }
-    };
-    document.addEventListener("fullscreenchange", handleFsChange);
-    return () => document.removeEventListener("fullscreenchange", handleFsChange);
-  }, []);
-
-  const togglePlayPause = useCallback(() => {
-    const player = ytPlayerRef.current;
-    if (!player) return;
-    try {
-      if (isPlaying) {
-        player.pauseVideo?.();
-      } else {
-        player.playVideo?.();
-      }
-      revealControlsTemporarily();
-    } catch {}
-  }, [isPlaying, revealControlsTemporarily]);
-
-  const seekByDelta = useCallback(
-    (deltaSeconds: number) => {
-      const player = ytPlayerRef.current;
-      if (!player || typeof player.getCurrentTime !== "function") return;
-      try {
-        const cur = Number(player.getCurrentTime() || 0);
-        const dur = Number(player.getDuration?.() || videoDuration || 0);
-        const next = Math.max(0, dur > 0 ? Math.min(dur, cur + deltaSeconds) : cur + deltaSeconds);
-        player.seekTo?.(next, true);
-        setCurrentVideoTime(next);
-        revealControlsTemporarily();
-      } catch {}
-    },
-    [videoDuration, revealControlsTemporarily]
-  );
-
-  // HỖ TRỢ CHẠM ĐÚP NỬA TRÁI / PHẢI MÀN HÌNH VIDEO ĐỂ TUA -10s / +10s
-  const handleVideoSurfaceClick = useCallback(
-    (e: React.MouseEvent<HTMLDivElement>) => {
-      const rect = e.currentTarget.getBoundingClientRect();
-      const relX = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
-      const side: "left" | "right" | "center" =
-        relX < 0.35 ? "left" : relX > 0.65 ? "right" : "center";
-
-      if (side === "center") {
-        if (singleTapTimerRef.current) {
-          clearTimeout(singleTapTimerRef.current);
-          singleTapTimerRef.current = null;
-        }
-        lastTapRef.current = null;
-        togglePlayPause();
-        return;
-      }
-
-      const now = Date.now();
-      const prev = lastTapRef.current;
-      if (prev && prev.side === side && now - prev.time < 280) {
-        if (singleTapTimerRef.current) {
-          clearTimeout(singleTapTimerRef.current);
-          singleTapTimerRef.current = null;
-        }
-        lastTapRef.current = null;
-        seekByDelta(side === "left" ? -10 : 10);
-        setDoubleTapFeedback(side);
-        if (seekFeedbackTimerRef.current) clearTimeout(seekFeedbackTimerRef.current);
-        seekFeedbackTimerRef.current = setTimeout(() => {
-          setDoubleTapFeedback(null);
-        }, 550);
-        return;
-      }
-
-      lastTapRef.current = { time: now, side };
-      if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
-      singleTapTimerRef.current = setTimeout(() => {
-        lastTapRef.current = null;
-        togglePlayPause();
-      }, 240);
-    },
-    [togglePlayPause, seekByDelta]
-  );
-
-  // THANH TUA CẢM ỨNG MƯỢT 60FPS (CHỈ GỌI seekTo 1 LẦN KHI NHẢ TAY)
-  const calcSeekTimeFromClientX = useCallback(
-    (clientX: number) => {
-      const bar = seekBarRef.current;
-      if (!bar || videoDuration <= 0) return 0;
-      const rect = bar.getBoundingClientRect();
-      if (rect.width <= 0) return 0;
-      const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
-      return ratio * videoDuration;
-    },
-    [videoDuration]
-  );
-
-  const handleSeekPointerDown = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      if (videoDuration <= 0) return;
-      e.stopPropagation();
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {}
-      const nextTime = calcSeekTimeFromClientX(e.clientX);
-      isDraggingSeekRef.current = true;
-      dragSeekTimeRef.current = nextTime;
-      setIsDraggingSeek(true);
-      setDragSeekTime(nextTime);
-      setShowControls(true);
-      if (hideControlsTimerRef.current) {
-        clearTimeout(hideControlsTimerRef.current);
-        hideControlsTimerRef.current = null;
-      }
-    },
-    [videoDuration, calcSeekTimeFromClientX]
-  );
-
-  const handleSeekPointerMove = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      if (!isDraggingSeekRef.current) return;
-      e.stopPropagation();
-      const nextTime = calcSeekTimeFromClientX(e.clientX);
-      dragSeekTimeRef.current = nextTime;
-      setDragSeekTime(nextTime);
-    },
-    [calcSeekTimeFromClientX]
-  );
-
-  const finishSeekDrag = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      if (!isDraggingSeekRef.current) return;
-      e.stopPropagation();
-      try {
-        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-          e.currentTarget.releasePointerCapture(e.pointerId);
-        }
-      } catch {}
-      const finalTime =
-        e.type === "pointercancel"
-          ? dragSeekTimeRef.current
-          : calcSeekTimeFromClientX(e.clientX);
-
-      isDraggingSeekRef.current = false;
-      setIsDraggingSeek(false);
-      setCurrentVideoTime(finalTime);
-
-      const player = ytPlayerRef.current;
-      if (player && typeof player.seekTo === "function") {
-        try {
-          player.seekTo(finalTime, true);
-        } catch {}
-      }
-      scheduleHideControls(isPlaying);
-    },
-    [calcSeekTimeFromClientX, isPlaying, scheduleHideControls]
-  );
-
-  const toggleMute = useCallback(() => {
-    const player = ytPlayerRef.current;
-    if (!player) return;
-    try {
-      if (isMuted) {
-        player.unMute?.();
-        setIsMuted(false);
-      } else {
-        player.mute?.();
-        setIsMuted(true);
-      }
-      revealControlsTemporarily();
-    } catch {}
-  }, [isMuted, revealControlsTemporarily]);
-
-  const cyclePlaybackRate = useCallback(() => {
-    const idx = PLAYBACK_SPEEDS.indexOf(playbackRate as (typeof PLAYBACK_SPEEDS)[number]);
-    const nextRate = PLAYBACK_SPEEDS[(idx + 1) % PLAYBACK_SPEEDS.length];
-    setPlaybackRate(nextRate);
-    try {
-      ytPlayerRef.current?.setPlaybackRate?.(nextRate);
-    } catch {}
-    revealControlsTemporarily();
-  }, [playbackRate, revealControlsTemporarily]);
-
-  const toggleFullscreen = useCallback(async () => {
-    const container = playerContainerRef.current;
-    if (!container) return;
-    try {
-      if (!document.fullscreenElement) {
-        if (typeof container.requestFullscreen === "function") {
-          await container.requestFullscreen();
-        }
-        try {
-          await (screen.orientation as any)?.lock?.("landscape");
-        } catch {}
-      } else {
-        await document.exitFullscreen();
-        try {
-          (screen.orientation as any)?.unlock?.();
-        } catch {}
-      }
-    } catch {}
-    revealControlsTemporarily();
-  }, [revealControlsTemporarily]);
-
-  // HỖ TRỢ DÁN ẢNH TRỰC TIẾP (CTRL + V) + TỰ ĐỘNG NÉN <= 1024px (JPEG 0.8)
+  // HỖ TRỢ DÁN ẢNH TRỰC TIẾP (CTRL + V / CMD + V) + TỰ ĐỘNG NÉN <= 1024px (JPEG 0.8)
   const attachCompressedImage = useCallback(async (fileOrBlob: Blob) => {
     try {
       const compressedDataUrl = await compressImageToJpegBase64(fileOrBlob, 1024, 0.8);
@@ -983,15 +457,13 @@ export function LessonWorkspaceView({
     const promptText = (customPrompt !== undefined ? customPrompt : aiInputText).trim();
     if ((!promptText && !aiDraftImageBase64) || isAiLoading) return;
 
-    const timestampStr = formatSeconds(currentVideoTime);
     const attachedImg = aiDraftImageBase64;
 
     const userMsg: VideoAiMessage = {
       id: "vu-" + Date.now(),
       role: "user",
-      text: promptText || "Nhờ Trợ giảng AI giải thích giúp đoạn bài giảng trong ảnh này.",
-      imagePreview: attachedImg || undefined,
-      timestampLabel: timestampStr
+      text: promptText || "Nhờ Gia sư AI giải thích giúp đoạn bài giảng trong ảnh này.",
+      imagePreview: attachedImg || undefined
     };
 
     const recentMessages = [...aiMessages.slice(-6), userMsg];
@@ -1008,8 +480,7 @@ export function LessonWorkspaceView({
         body: JSON.stringify({
           mode: "VIDEO_QA",
           lessonTitle: lesson?.title || "Bài giảng video",
-          videoTimestamp: timestampStr,
-          questionText: `Học sinh đang xem video "${currentPlayingVideo?.title || lesson?.title || "Bài giảng"}" tại phút ${timestampStr}.`,
+          questionText: `Học sinh đang xem video "${currentPlayingVideo?.title || lesson?.title || "Bài giảng"}".`,
           messages: recentMessages.map((m) => ({
             role: m.role === "assistant" ? "model" : "user",
             text: m.text
@@ -1019,7 +490,7 @@ export function LessonWorkspaceView({
         })
       });
 
-      let replyText = "Trợ giảng AI đang tạm bận, em vui lòng thử gửi lại sau vài giây nhé.";
+      let replyText = "Gia sư AI đang tạm bận, em vui lòng thử gửi lại sau vài giây nhé.";
       if (res.ok) {
         const data = await res.json();
         replyText =
@@ -1044,7 +515,7 @@ export function LessonWorkspaceView({
         {
           id: "va-" + Date.now(),
           role: "assistant",
-          text: "Không thể kết nối tới Trợ giảng AI lúc này. Em kiểm tra lại mạng và thử lại nhé."
+          text: "Không thể kết nối tới Gia sư AI lúc này. Em kiểm tra lại mạng và thử lại nhé."
         }
       ]);
     } finally {
@@ -1267,10 +738,6 @@ export function LessonWorkspaceView({
 
   const totalHomeworkCount = quizHomeworks.length + driveHomeworks.length;
   const totalTestCount = quizTests.length + driveTests.length;
-  const displayedTime = isDraggingSeek ? dragSeekTime : currentVideoTime;
-  const progressPercent =
-    videoDuration > 0 ? Math.min(100, Math.max(0, (displayedTime / videoDuration) * 100)) : 0;
-  const controlsVisible = showControls || !isPlaying || isDraggingSeek;
 
   return (
     <div className="fixed inset-0 z-[100] bg-[#F1F5F9] antialiased text-slate-800 tracking-tight flex flex-col overflow-hidden">
@@ -1341,10 +808,7 @@ export function LessonWorkspaceView({
             <div className="bg-white p-1 rounded-xl border border-slate-200/90 flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => {
-                  setVideoTab("lecture");
-                  setIsDriveLoading(true);
-                }}
+                onClick={() => setVideoTab("lecture")}
                 className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-2 cursor-pointer ${
                   videoTab === "lecture"
                     ? "bg-[#1D4ED8] text-white"
@@ -1366,10 +830,7 @@ export function LessonWorkspaceView({
 
               <button
                 type="button"
-                onClick={() => {
-                  setVideoTab("homework_solution");
-                  setIsDriveLoading(true);
-                }}
+                onClick={() => setVideoTab("homework_solution")}
                 className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-2 cursor-pointer ${
                   videoTab === "homework_solution"
                     ? "bg-[#1D4ED8] text-white"
@@ -1390,251 +851,28 @@ export function LessonWorkspaceView({
               </button>
             </div>
 
-            {/* KHUNG VIDEO: CUSTOM YOUTUBE PLAYER (SCALE 1.24 + CỤM 3 NÚT TRUNG TÂM + TẮT CC) */}
-            {youtubeVideoId ? (
+            {/* KHUNG VIDEO IFRAME NGUYÊN BẢN MƯỢT MÀ */}
+            {currentEmbedUrl ? (
               <div className="space-y-2">
-                <div
-                  ref={playerContainerRef}
-                  onMouseMove={revealControlsTemporarily}
-                  onMouseEnter={revealControlsTemporarily}
-                  onTouchStart={revealControlsTemporarily}
-                  className="bg-black rounded-xl overflow-hidden relative select-none aspect-video w-full"
-                >
-                  {/* Vùng gắn YouTube IFrame API (scale 1.24 cắt sạch 100% tiêu đề/avatar trên & link dưới) */}
-                  <div
-                    ref={ytHostRef}
-                    className="absolute inset-0 w-full h-full pointer-events-none scale-[1.24] origin-center"
-                  />
-
-                  {/* Thanh nạp siêu mảnh ở mép trên khi đang buffering sau khi đã onReady */}
-                  {isPlayerReady && isBuffering && (
-                    <div className="absolute top-0 inset-x-0 h-0.5 bg-[#1D4ED8] animate-pulse z-30 pointer-events-none" />
-                  )}
-
-                  {/* Trạng thái chuẩn bị 1 lần duy nhất trước khi onReady (nền đen sạch, không spinner giữa) */}
-                  {!isPlayerReady && (
-                    <div className="absolute inset-0 z-20 bg-black flex items-center justify-center pointer-events-none">
-                      <span className="text-xs font-medium text-white/75 tracking-wide">
-                        Đang kết nối bài giảng...
-                      </span>
-                    </div>
-                  )}
-
-                  {/* Lớp phủ tương tác Play/Pause & Chạm đúp nửa trái/phải để tua -10s/+10s */}
-                  <div
-                    onClick={handleVideoSurfaceClick}
-                    className="absolute inset-0 z-10 cursor-pointer flex items-center justify-center"
-                  >
-                    {/* Cụm 3 nút điều khiển trung tâm: [-10s] [Play/Pause] [+10s] */}
-                    {isPlayerReady && (
-                      <div
-                        onClick={(e) => e.stopPropagation()}
-                        className={`flex items-center gap-5 sm:gap-7 z-20 transition-opacity duration-200 ${
-                          controlsVisible
-                            ? "opacity-100 pointer-events-auto"
-                            : "opacity-0 pointer-events-none"
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => seekByDelta(-10)}
-                          className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-black/50 hover:bg-black/70 active:scale-95 text-white border border-white/20 backdrop-blur-xs flex flex-col items-center justify-center transition cursor-pointer"
-                          title="Tua lùi 10 giây"
-                        >
-                          <RotateCcw className="w-4 h-4" />
-                          <span className="text-[9px] font-bold leading-none mt-0.5">10s</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={togglePlayPause}
-                          className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-[#1D4ED8]/90 hover:bg-[#1D4ED8] active:scale-95 text-white shadow-md flex items-center justify-center transition cursor-pointer"
-                          title={isPlaying ? "Tạm dừng" : "Phát tiếp"}
-                        >
-                          {isPlaying ? (
-                            <Pause className="w-5 h-5 sm:w-6 sm:h-6 fill-white" />
-                          ) : (
-                            <Play className="w-5 h-5 sm:w-6 sm:h-6 fill-white ml-0.5" />
-                          )}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => seekByDelta(10)}
-                          className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-black/50 hover:bg-black/70 active:scale-95 text-white border border-white/20 backdrop-blur-xs flex flex-col items-center justify-center transition cursor-pointer"
-                          title="Tua tiến 10 giây"
-                        >
-                          <RotateCw className="w-4 h-4" />
-                          <span className="text-[9px] font-bold leading-none mt-0.5">10s</span>
-                        </button>
-                      </div>
-                    )}
-
-                    {/* Phản hồi chạm đúp tua nhanh nửa trái / phải */}
-                    {doubleTapFeedback === "left" && (
-                      <div className="absolute left-6 sm:left-10 px-2.5 py-1 rounded-full bg-black/65 text-white text-xs font-semibold flex items-center gap-1 pointer-events-none">
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        <span>-10s</span>
-                      </div>
-                    )}
-                    {doubleTapFeedback === "right" && (
-                      <div className="absolute right-6 sm:right-10 px-2.5 py-1 rounded-full bg-black/65 text-white text-xs font-semibold flex items-center gap-1 pointer-events-none">
-                        <span>+10s</span>
-                        <RotateCw className="w-3.5 h-3.5" />
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Thanh điều khiển Custom ở đáy (tinh gọn, thoáng rộng để kéo thanh tua) */}
-                  <div
-                    onClick={(e) => e.stopPropagation()}
-                    className={`absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/90 via-black/55 to-transparent px-2.5 sm:px-3.5 pb-2 pt-3 transition-opacity duration-200 ${
-                      controlsVisible
-                        ? "opacity-100 pointer-events-auto"
-                        : "opacity-0 pointer-events-none"
-                    }`}
-                  >
-                    {/* Thanh tua cảm ứng mượt 60fps: vùng chạm py-2.5 + touch-none, vạch mảnh h-1 */}
-                    <div
-                      ref={seekBarRef}
-                      onPointerDown={handleSeekPointerDown}
-                      onPointerMove={handleSeekPointerMove}
-                      onPointerUp={finishSeekDrag}
-                      onPointerCancel={finishSeekDrag}
-                      role="slider"
-                      aria-label="Tiến độ video"
-                      aria-valuemin={0}
-                      aria-valuemax={Math.floor(videoDuration)}
-                      aria-valuenow={Math.floor(displayedTime)}
-                      className="py-2.5 cursor-pointer touch-none flex items-center"
-                    >
-                      <div className="w-full h-1 bg-white/30 rounded-full relative">
-                        <div
-                          className="h-full bg-[#1D4ED8] rounded-full"
-                          style={{ width: `${progressPercent}%` }}
-                        />
-                        <div
-                          className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 rounded-full bg-[#1D4ED8] border-2 border-white transition-transform ${
-                            isDraggingSeek ? "w-3.5 h-3.5 scale-110" : "w-2.5 h-2.5"
-                          }`}
-                          style={{ left: `${progressPercent}%` }}
-                        />
-                      </div>
-                    </div>
-
-                    {/* Hàng nút đáy rút gọn tinh tế */}
-                    <div className="flex items-center justify-between gap-2 text-white">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <button
-                          type="button"
-                          onClick={togglePlayPause}
-                          className="p-1.5 rounded-lg hover:bg-white/15 active:bg-white/20 transition cursor-pointer shrink-0"
-                          title={isPlaying ? "Tạm dừng" : "Phát tiếp"}
-                        >
-                          {isPlaying ? (
-                            <Pause className="w-4 h-4 fill-white" />
-                          ) : (
-                            <Play className="w-4 h-4 fill-white" />
-                          )}
-                        </button>
-
-                        <span className="text-[11px] font-medium tabular-nums text-white/90 truncate">
-                          {formatSeconds(displayedTime)} / {formatSeconds(videoDuration)}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={toggleMute}
-                          className="hidden sm:flex p-1.5 rounded-lg hover:bg-white/15 transition cursor-pointer shrink-0"
-                          title={isMuted ? "Bật tiếng" : "Tắt tiếng"}
-                        >
-                          {isMuted ? (
-                            <VolumeX className="w-4 h-4" />
-                          ) : (
-                            <Volume2 className="w-4 h-4" />
-                          )}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={cyclePlaybackRate}
-                          className="px-2 py-1 rounded-md bg-white/15 hover:bg-white/25 text-[11px] font-semibold tabular-nums transition cursor-pointer"
-                          title="Đổi tốc độ phát"
-                        >
-                          {playbackRate}x
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setIsAiDrawerOpen(true)}
-                          className="px-2 py-1 rounded-md bg-[#1D4ED8] hover:bg-blue-700 text-white text-[11px] font-semibold transition flex items-center gap-1 cursor-pointer"
-                          title="Mở Trợ giảng AI để gửi ảnh bài giảng và hỏi đáp"
-                        >
-                          <Sparkles className="w-3.5 h-3.5" />
-                          <span>Hỏi AI</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={toggleFullscreen}
-                          className="p-1.5 rounded-lg hover:bg-white/15 active:bg-white/20 transition cursor-pointer"
-                          title={isFullscreen ? "Thoát toàn màn hình" : "Toàn màn hình"}
-                        >
-                          {isFullscreen ? (
-                            <Minimize className="w-4 h-4" />
-                          ) : (
-                            <Maximize className="w-4 h-4" />
-                          )}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Thanh trạng thái nhỏ gọn ngay dưới khung video */}
-                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-                  <span className="text-[11px] text-slate-500 font-medium">
-                    Mốc{" "}
-                    <span className="font-semibold text-slate-700 tabular-nums">
-                      {formatSeconds(displayedTime)}
-                    </span>{" "}
-                    • Chạm đúp 2 bên để tua ±10s
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setIsAiDrawerOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50/50 text-[#1D4ED8] border border-slate-200/90 text-xs font-semibold transition cursor-pointer"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Hỏi Gia sư AI</span>
-                  </button>
-                </div>
-              </div>
-            ) : fallbackEmbedUrl ? (
-              <div className="space-y-2">
-                <div className="bg-black rounded-xl overflow-hidden aspect-video w-full relative flex items-center justify-center">
-                  {isDriveLoading && (
-                    <div className="absolute inset-0 bg-black flex items-center justify-center text-white/75 z-10 pointer-events-none">
-                      <span className="text-xs font-medium">Đang kết nối bài giảng...</span>
-                    </div>
-                  )}
+                <div className="aspect-video w-full bg-black rounded-xl overflow-hidden border border-slate-200/90">
                   <iframe
-                    src={fallbackEmbedUrl}
+                    src={currentEmbedUrl}
                     className="w-full h-full border-0"
                     allowFullScreen
-                    onLoad={() => setIsDriveLoading(false)}
                     allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                     title={currentPlayingVideo?.title || "Video bài học"}
                   />
                 </div>
 
-                <div className="flex items-center justify-end px-1">
+                {/* Thanh thao tác nhỏ gọn ngay dưới khung video */}
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                  <span className="text-[11px] text-slate-500 font-medium">
+                    Cắt ảnh đoạn bài giảng (Win + Shift + S) rồi nhấn Ctrl + V dán vào khung chat
+                  </span>
                   <button
                     type="button"
                     onClick={() => setIsAiDrawerOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50/50 text-[#1D4ED8] border border-slate-200/90 text-xs font-semibold transition cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50/50 text-[#1D4ED8] border border-slate-200/90 text-xs font-semibold transition cursor-pointer shrink-0"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>Hỏi Gia sư AI</span>
@@ -1680,7 +918,6 @@ export function LessonWorkspaceView({
                         key={vid.id || idx}
                         type="button"
                         onClick={() => {
-                          setIsDriveLoading(true);
                           if (videoTab === "lecture") setSelectedLectureIdx(idx);
                           else setSelectedSolutionIdx(idx);
                         }}
@@ -1732,7 +969,7 @@ export function LessonWorkspaceView({
                   </span>
                 </div>
 
-                {currentPlayingVideo?.url && !youtubeVideoId && (
+                {currentPlayingVideo?.url && (
                   <a
                     href={currentPlayingVideo.url}
                     target="_blank"
@@ -2183,19 +1420,19 @@ export function LessonWorkspaceView({
         </div>
       </main>
 
-      {/* 3. NGĂN CHAT TRỢ GIẢNG AI (BOTTOM-SHEET TRÊN MOBILE, GÓC DƯỚI PHẢI TRÊN DESKTOP) */}
+      {/* 3. NGĂN CHAT GIA SƯ AI (BOTTOM-SHEET TRÊN MOBILE, GÓC DƯỚI PHẢI TRÊN DESKTOP) */}
       {isAiDrawerOpen && (
-        <div className="fixed inset-x-2 bottom-2 h-[72vh] sm:inset-auto sm:bottom-4 sm:right-4 sm:w-[370px] sm:h-[480px] max-h-[85vh] z-[150] bg-white rounded-2xl border border-slate-200/90 shadow-lg flex flex-col overflow-hidden text-left">
+        <div className="fixed inset-x-2 bottom-2 h-[72vh] sm:inset-auto sm:bottom-4 sm:right-4 sm:w-[370px] sm:h-[480px] max-h-[82vh] z-[150] bg-white rounded-2xl border border-slate-200/90 shadow-lg flex flex-col overflow-hidden text-left">
           {/* Header ngăn chat AI */}
           <div className="bg-white border-b border-slate-200/90 px-3.5 py-2.5 flex items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-2 min-w-0">
               <Sparkles className="w-4 h-4 text-[#1D4ED8] shrink-0" />
               <div className="min-w-0">
                 <h3 className="text-sm font-bold text-slate-900 leading-tight">
-                  Trợ giảng AI
+                  Gia sư AI
                 </h3>
                 <p className="text-[10px] text-slate-500 truncate">
-                  Mốc video: {formatSeconds(displayedTime)} • Hỗ trợ dán hoặc tải ảnh
+                  Hỗ trợ Ctrl + V dán ảnh hoặc tải ảnh từ máy / điện thoại
                 </p>
               </div>
             </div>
@@ -2204,7 +1441,7 @@ export function LessonWorkspaceView({
               type="button"
               onClick={() => setIsAiDrawerOpen(false)}
               className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer shrink-0"
-              title="Đóng Trợ giảng AI"
+              title="Đóng Gia sư AI"
             >
               <X className="w-4 h-4" />
             </button>
@@ -2294,7 +1531,7 @@ export function LessonWorkspaceView({
               <div className="flex justify-start">
                 <div className="bg-[#F8FAFC] border border-slate-200/90 text-slate-600 rounded-2xl px-3.5 py-2.5 text-xs flex items-center gap-2">
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1D4ED8]" />
-                  <span>Trợ giảng AI đang phân tích...</span>
+                  <span>Gia sư AI đang phân tích...</span>
                 </div>
               </div>
             )}
@@ -2315,7 +1552,7 @@ export function LessonWorkspaceView({
                     Đã đính kèm ảnh bài giảng
                   </p>
                   <p className="text-[10px] text-slate-400">
-                    Mốc {formatSeconds(displayedTime)} • Đã tối ưu dung lượng
+                    Đã tối ưu dung lượng (1024px)
                   </p>
                 </div>
                 <button
