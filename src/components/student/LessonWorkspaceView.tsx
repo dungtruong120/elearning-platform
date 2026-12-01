@@ -555,7 +555,7 @@ export function LessonWorkspaceView({
     };
   }, []);
 
-  // KHỞI TẠO & ĐỒNG BỘ CUSTOM YOUTUBE IFRAME API PLAYER
+  // KHỞI TẠO & ĐỒNG BỘ CUSTOM YOUTUBE IFRAME API PLAYER (TẮT HOÀN TOÀN PHỤ ĐỀ CC)
   useEffect(() => {
     if (!youtubeVideoId) {
       if (ytPlayerRef.current) {
@@ -580,6 +580,13 @@ export function LessonWorkspaceView({
     setVideoDuration(0);
     setPlaybackRate(1);
     setShowControls(true);
+
+    const disableCaptions = (targetPlayer: any) => {
+      try {
+        targetPlayer?.unloadModule?.("captions");
+        targetPlayer?.unloadModule?.("cc");
+      } catch {}
+    };
 
     loadYouTubeIframeApi()
       .then((YT) => {
@@ -607,6 +614,7 @@ export function LessonWorkspaceView({
             modestbranding: 1,
             rel: 0,
             iv_load_policy: 3,
+            cc_load_policy: 0,
             disablekb: 1,
             playsinline: 1,
             fs: 0,
@@ -615,6 +623,7 @@ export function LessonWorkspaceView({
           events: {
             onReady: (event: any) => {
               if (cancelled) return;
+              disableCaptions(event.target);
               try {
                 const iframe = event.target.getIframe?.();
                 if (iframe) {
@@ -629,6 +638,10 @@ export function LessonWorkspaceView({
               setIsPlayerReady(true);
               setIsBuffering(false);
             },
+            onApiChange: (event: any) => {
+              if (cancelled) return;
+              disableCaptions(event.target);
+            },
             onStateChange: (event: any) => {
               if (cancelled) return;
               const state = event.data;
@@ -639,6 +652,7 @@ export function LessonWorkspaceView({
                 BUFFERING: 3
               };
               if (state === YTState.PLAYING) {
+                disableCaptions(event.target);
                 setIsPlaying(true);
                 setIsPlayerReady(true);
                 setIsBuffering(false);
@@ -1254,6 +1268,7 @@ export function LessonWorkspaceView({
   const displayedTime = isDraggingSeek ? dragSeekTime : currentVideoTime;
   const progressPercent =
     videoDuration > 0 ? Math.min(100, Math.max(0, (displayedTime / videoDuration) * 100)) : 0;
+  const controlsVisible = showControls || !isPlaying || isDraggingSeek;
 
   return (
     <div className="fixed inset-0 z-[100] bg-[#F1F5F9] antialiased text-slate-800 tracking-tight flex flex-col overflow-hidden">
@@ -1373,7 +1388,7 @@ export function LessonWorkspaceView({
               </button>
             </div>
 
-            {/* KHUNG VIDEO: CUSTOM YOUTUBE PLAYER (MOBILE-FIRST + SCALE 1.16) HOẶC GOOGLE DRIVE IFRAME */}
+            {/* KHUNG VIDEO: CUSTOM YOUTUBE PLAYER (SCALE 1.24 + CỤM 3 NÚT TRUNG TÂM + TẮT CC) */}
             {youtubeVideoId ? (
               <div className="space-y-2">
                 <div
@@ -1381,20 +1396,20 @@ export function LessonWorkspaceView({
                   onMouseMove={revealControlsTemporarily}
                   onMouseEnter={revealControlsTemporarily}
                   onTouchStart={revealControlsTemporarily}
-                  className="bg-black rounded-xl overflow-hidden relative select-none group aspect-video w-full"
+                  className="bg-black rounded-xl overflow-hidden relative select-none aspect-video w-full"
                 >
-                  {/* Vùng gắn YouTube IFrame API (scale 1.16 đồng đều 2 chiều, xóa sạch viền trắng & lớp phủ) */}
+                  {/* Vùng gắn YouTube IFrame API (scale 1.24 cắt sạch 100% tiêu đề/avatar trên & link dưới) */}
                   <div
                     ref={ytHostRef}
-                    className="absolute inset-0 w-full h-full pointer-events-none scale-[1.16] origin-center"
+                    className="absolute inset-0 w-full h-full pointer-events-none scale-[1.24] origin-center"
                   />
 
-                  {/* Thanh nạp siêu mảnh ở mép trên khi đang buffering sau khi đã onReady (không che giữa màn hình) */}
+                  {/* Thanh nạp siêu mảnh ở mép trên khi đang buffering sau khi đã onReady */}
                   {isPlayerReady && isBuffering && (
                     <div className="absolute top-0 inset-x-0 h-0.5 bg-[#1D4ED8] animate-pulse z-30 pointer-events-none" />
                   )}
 
-                  {/* Trạng thái chuẩn bị 1 lần duy nhất trước khi onReady (nền đen sạch, không vòng xoay giữa) */}
+                  {/* Trạng thái chuẩn bị 1 lần duy nhất trước khi onReady (nền đen sạch, không spinner giữa) */}
                   {!isPlayerReady && (
                     <div className="absolute inset-0 z-20 bg-black flex items-center justify-center pointer-events-none">
                       <span className="text-xs font-medium text-white/75 tracking-wide">
@@ -1408,9 +1423,48 @@ export function LessonWorkspaceView({
                     onClick={handleVideoSurfaceClick}
                     className="absolute inset-0 z-10 cursor-pointer flex items-center justify-center"
                   >
-                    {isPlayerReady && !isPlaying && (
-                      <div className="w-10 h-10 rounded-full bg-black/50 text-white border border-white/25 flex items-center justify-center pointer-events-none">
-                        <Play className="w-4 h-4 fill-white ml-0.5" />
+                    {/* Cụm 3 nút điều khiển trung tâm: [-10s] [Play/Pause] [+10s] */}
+                    {isPlayerReady && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className={`flex items-center gap-5 sm:gap-7 z-20 transition-opacity duration-200 ${
+                          controlsVisible
+                            ? "opacity-100 pointer-events-auto"
+                            : "opacity-0 pointer-events-none"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => seekByDelta(-10)}
+                          className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-black/50 hover:bg-black/70 active:scale-95 text-white border border-white/20 backdrop-blur-xs flex flex-col items-center justify-center transition cursor-pointer"
+                          title="Tua lùi 10 giây"
+                        >
+                          <RotateCcw className="w-4 h-4" />
+                          <span className="text-[9px] font-bold leading-none mt-0.5">10s</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={togglePlayPause}
+                          className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-[#1D4ED8]/90 hover:bg-[#1D4ED8] active:scale-95 text-white shadow-md flex items-center justify-center transition cursor-pointer"
+                          title={isPlaying ? "Tạm dừng" : "Phát tiếp"}
+                        >
+                          {isPlaying ? (
+                            <Pause className="w-5 h-5 sm:w-6 sm:h-6 fill-white" />
+                          ) : (
+                            <Play className="w-5 h-5 sm:w-6 sm:h-6 fill-white ml-0.5" />
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => seekByDelta(10)}
+                          className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-black/50 hover:bg-black/70 active:scale-95 text-white border border-white/20 backdrop-blur-xs flex flex-col items-center justify-center transition cursor-pointer"
+                          title="Tua tiến 10 giây"
+                        >
+                          <RotateCw className="w-4 h-4" />
+                          <span className="text-[9px] font-bold leading-none mt-0.5">10s</span>
+                        </button>
                       </div>
                     )}
 
@@ -1429,16 +1483,16 @@ export function LessonWorkspaceView({
                     )}
                   </div>
 
-                  {/* Thanh điều khiển Custom TCT Study (tự ẩn sau 2.5s không di chuột / chạm) */}
+                  {/* Thanh điều khiển Custom ở đáy (tinh gọn, thoáng rộng để kéo thanh tua) */}
                   <div
                     onClick={(e) => e.stopPropagation()}
                     className={`absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/90 via-black/55 to-transparent px-2.5 sm:px-3.5 pb-2 pt-3 transition-opacity duration-200 ${
-                      showControls || !isPlaying || isDraggingSeek
+                      controlsVisible
                         ? "opacity-100 pointer-events-auto"
                         : "opacity-0 pointer-events-none"
                     }`}
                   >
-                    {/* Thanh tua cảm ứng 60fps: vùng chạm rộng py-2.5 + touch-none, vạch mảnh h-1 */}
+                    {/* Thanh tua cảm ứng mượt 60fps: vùng chạm py-2.5 + touch-none, vạch mảnh h-1 */}
                     <div
                       ref={seekBarRef}
                       onPointerDown={handleSeekPointerDown}
@@ -1466,9 +1520,9 @@ export function LessonWorkspaceView({
                       </div>
                     </div>
 
-                    {/* Hàng nút điều khiển tối ưu mobile-first */}
-                    <div className="flex items-center justify-between gap-1.5 text-white">
-                      <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
+                    {/* Hàng nút đáy rút gọn tinh tế */}
+                    <div className="flex items-center justify-between gap-2 text-white">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         <button
                           type="button"
                           onClick={togglePlayPause}
@@ -1482,27 +1536,12 @@ export function LessonWorkspaceView({
                           )}
                         </button>
 
-                        <button
-                          type="button"
-                          onClick={() => seekByDelta(-10)}
-                          className="p-1.5 rounded-lg hover:bg-white/15 active:bg-white/20 transition cursor-pointer flex items-center gap-0.5 text-[10px] font-semibold shrink-0"
-                          title="Tua lùi 10 giây"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          <span className="hidden sm:inline">10s</span>
-                        </button>
+                        <span className="text-[11px] font-medium tabular-nums text-white/90 truncate">
+                          {formatSeconds(displayedTime)} / {formatSeconds(videoDuration)}
+                        </span>
+                      </div>
 
-                        <button
-                          type="button"
-                          onClick={() => seekByDelta(10)}
-                          className="p-1.5 rounded-lg hover:bg-white/15 active:bg-white/20 transition cursor-pointer flex items-center gap-0.5 text-[10px] font-semibold shrink-0"
-                          title="Tua tiến 10 giây"
-                        >
-                          <RotateCw className="w-3.5 h-3.5" />
-                          <span className="hidden sm:inline">10s</span>
-                        </button>
-
-                        {/* Ẩn nút loa trên điện thoại để các nút cốt lõi rộng rãi, dễ bấm bằng ngón cái */}
+                      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
                         <button
                           type="button"
                           onClick={toggleMute}
@@ -1516,12 +1555,6 @@ export function LessonWorkspaceView({
                           )}
                         </button>
 
-                        <span className="text-[11px] font-medium tabular-nums text-white/90 ml-0.5 truncate">
-                          {formatSeconds(displayedTime)} / {formatSeconds(videoDuration)}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
                         <button
                           type="button"
                           onClick={cyclePlaybackRate}
