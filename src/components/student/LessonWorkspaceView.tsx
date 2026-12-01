@@ -338,7 +338,7 @@ export function LessonWorkspaceView({
       ? "homework_solution"
       : "lecture"
   );
-  const [isVideoLoading, setIsVideoLoading] = useState<boolean>(true);
+  const [isDriveLoading, setIsDriveLoading] = useState<boolean>(true);
   const [selectedLectureIdx, setSelectedLectureIdx] = useState<number>(0);
   const [selectedSolutionIdx, setSelectedSolutionIdx] = useState<number>(0);
 
@@ -346,9 +346,14 @@ export function LessonWorkspaceView({
   const playerContainerRef = useRef<HTMLDivElement | null>(null);
   const ytHostRef = useRef<HTMLDivElement | null>(null);
   const ytPlayerRef = useRef<any>(null);
+  const seekBarRef = useRef<HTMLDivElement | null>(null);
   const hideControlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const isSeekingRef = useRef<boolean>(false);
+  const lastTapRef = useRef<{ time: number; side: "left" | "right" | "center" } | null>(null);
+  const singleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const seekFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const [isPlayerReady, setIsPlayerReady] = useState<boolean>(false);
+  const [isBuffering, setIsBuffering] = useState<boolean>(false);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [currentVideoTime, setCurrentVideoTime] = useState<number>(0);
@@ -356,6 +361,13 @@ export function LessonWorkspaceView({
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [showControls, setShowControls] = useState<boolean>(true);
+  const [doubleTapFeedback, setDoubleTapFeedback] = useState<"left" | "right" | null>(null);
+
+  // 60FPS POINTER SEEKING STATE
+  const [isDraggingSeek, setIsDraggingSeek] = useState<boolean>(false);
+  const [dragSeekTime, setDragSeekTime] = useState<number>(0);
+  const isDraggingSeekRef = useRef<boolean>(false);
+  const dragSeekTimeRef = useRef<number>(0);
 
   // TRỢ GIẢNG AI (VIDEO_QA) STATE & REFS
   const [isAiDrawerOpen, setIsAiDrawerOpen] = useState<boolean>(false);
@@ -375,7 +387,9 @@ export function LessonWorkspaceView({
     }
     setSelectedLectureIdx(0);
     setSelectedSolutionIdx(0);
-    setIsVideoLoading(true);
+    setIsDriveLoading(true);
+    setIsPlayerReady(false);
+    setIsBuffering(false);
     setCurrentVideoTime(0);
     setVideoDuration(0);
     setIsPlaying(false);
@@ -505,18 +519,20 @@ export function LessonWorkspaceView({
     return getFallbackEmbedVideoUrl(currentPlayingVideo.url);
   }, [currentPlayingVideo?.url, youtubeVideoId]);
 
-  // QUẢN LÝ TỰ ẨN THANH ĐIỀU KHIỂN SAU 2.5 GIÂY KHÔNG DI CHUỘT
+  // QUẢN LÝ TỰ ẨN THANH ĐIỀU KHIỂN SAU 2.5 GIÂY KHÔNG DI CHUỘT / CHẠM
   const scheduleHideControls = useCallback((currentlyPlaying: boolean) => {
     if (hideControlsTimerRef.current) {
       clearTimeout(hideControlsTimerRef.current);
       hideControlsTimerRef.current = null;
     }
-    if (!currentlyPlaying) {
+    if (!currentlyPlaying || isDraggingSeekRef.current) {
       setShowControls(true);
       return;
     }
     hideControlsTimerRef.current = setTimeout(() => {
-      setShowControls(false);
+      if (!isDraggingSeekRef.current) {
+        setShowControls(false);
+      }
     }, 2500);
   }, []);
 
@@ -528,11 +544,16 @@ export function LessonWorkspaceView({
   useEffect(() => {
     scheduleHideControls(isPlaying);
     return () => {
-      if (hideControlsTimerRef.current) {
-        clearTimeout(hideControlsTimerRef.current);
-      }
+      if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
     };
   }, [isPlaying, scheduleHideControls]);
+
+  useEffect(() => {
+    return () => {
+      if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+      if (seekFeedbackTimerRef.current) clearTimeout(seekFeedbackTimerRef.current);
+    };
+  }, []);
 
   // KHỞI TẠO & ĐỒNG BỘ CUSTOM YOUTUBE IFRAME API PLAYER
   useEffect(() => {
@@ -546,11 +567,14 @@ export function LessonWorkspaceView({
       if (ytHostRef.current) {
         ytHostRef.current.innerHTML = "";
       }
+      setIsPlayerReady(false);
+      setIsBuffering(false);
       return;
     }
 
     let cancelled = false;
-    setIsVideoLoading(true);
+    setIsPlayerReady(false);
+    setIsBuffering(false);
     setIsPlaying(false);
     setCurrentVideoTime(0);
     setVideoDuration(0);
@@ -602,7 +626,8 @@ export function LessonWorkspaceView({
                 if (dur > 0) setVideoDuration(dur);
                 setIsMuted(Boolean(event.target.isMuted?.()));
               } catch {}
-              setIsVideoLoading(false);
+              setIsPlayerReady(true);
+              setIsBuffering(false);
             },
             onStateChange: (event: any) => {
               if (cancelled) return;
@@ -615,16 +640,18 @@ export function LessonWorkspaceView({
               };
               if (state === YTState.PLAYING) {
                 setIsPlaying(true);
-                setIsVideoLoading(false);
+                setIsPlayerReady(true);
+                setIsBuffering(false);
                 try {
                   const dur = Number(event.target.getDuration?.() || 0);
                   if (dur > 0) setVideoDuration(dur);
                 } catch {}
               } else if (state === YTState.PAUSED || state === YTState.ENDED) {
                 setIsPlaying(false);
+                setIsBuffering(false);
                 setShowControls(true);
               } else if (state === YTState.BUFFERING) {
-                setIsVideoLoading(true);
+                setIsBuffering(true);
               }
             }
           }
@@ -633,7 +660,10 @@ export function LessonWorkspaceView({
         ytPlayerRef.current = player;
       })
       .catch(() => {
-        if (!cancelled) setIsVideoLoading(false);
+        if (!cancelled) {
+          setIsPlayerReady(true);
+          setIsBuffering(false);
+        }
       });
 
     return () => {
@@ -655,7 +685,7 @@ export function LessonWorkspaceView({
     if (!youtubeVideoId) return;
     const timer = setInterval(() => {
       const player = ytPlayerRef.current;
-      if (!player || isSeekingRef.current) return;
+      if (!player || isDraggingSeekRef.current) return;
       try {
         if (typeof player.getCurrentTime === "function") {
           const cur = Number(player.getCurrentTime() || 0);
@@ -671,10 +701,16 @@ export function LessonWorkspaceView({
     return () => clearInterval(timer);
   }, [youtubeVideoId]);
 
-  // LẮNG NGHE TRẠNG THÁI FULLSCREEN
+  // LẮNG NGHE TRẠNG THÁI FULLSCREEN & MỞ KHÓA XOAY KHI THOÁT FULLSCREEN
   useEffect(() => {
     const handleFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      const activeFs = Boolean(document.fullscreenElement);
+      setIsFullscreen(activeFs);
+      if (!activeFs) {
+        try {
+          (screen.orientation as any)?.unlock?.();
+        } catch {}
+      }
     };
     document.addEventListener("fullscreenchange", handleFsChange);
     return () => document.removeEventListener("fullscreenchange", handleFsChange);
@@ -709,19 +745,123 @@ export function LessonWorkspaceView({
     [videoDuration, revealControlsTemporarily]
   );
 
-  const handleSeekSliderChange = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const nextVal = Number(e.target.value);
-      setCurrentVideoTime(nextVal);
+  // HỖ TRỢ CHẠM ĐÚP NỬA TRÁI / PHẢI MÀN HÌNH VIDEO ĐỂ TUA -10s / +10s
+  const handleVideoSurfaceClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const relX = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+      const side: "left" | "right" | "center" =
+        relX < 0.35 ? "left" : relX > 0.65 ? "right" : "center";
+
+      if (side === "center") {
+        if (singleTapTimerRef.current) {
+          clearTimeout(singleTapTimerRef.current);
+          singleTapTimerRef.current = null;
+        }
+        lastTapRef.current = null;
+        togglePlayPause();
+        return;
+      }
+
+      const now = Date.now();
+      const prev = lastTapRef.current;
+      if (prev && prev.side === side && now - prev.time < 280) {
+        if (singleTapTimerRef.current) {
+          clearTimeout(singleTapTimerRef.current);
+          singleTapTimerRef.current = null;
+        }
+        lastTapRef.current = null;
+        seekByDelta(side === "left" ? -10 : 10);
+        setDoubleTapFeedback(side);
+        if (seekFeedbackTimerRef.current) clearTimeout(seekFeedbackTimerRef.current);
+        seekFeedbackTimerRef.current = setTimeout(() => {
+          setDoubleTapFeedback(null);
+        }, 550);
+        return;
+      }
+
+      lastTapRef.current = { time: now, side };
+      if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+      singleTapTimerRef.current = setTimeout(() => {
+        lastTapRef.current = null;
+        togglePlayPause();
+      }, 240);
+    },
+    [togglePlayPause, seekByDelta]
+  );
+
+  // THANH TUA CẢM ỨNG MƯỢT 60FPS (CHỈ GỌI seekTo 1 LẦN KHI NHẢ TAY)
+  const calcSeekTimeFromClientX = useCallback(
+    (clientX: number) => {
+      const bar = seekBarRef.current;
+      if (!bar || videoDuration <= 0) return 0;
+      const rect = bar.getBoundingClientRect();
+      if (rect.width <= 0) return 0;
+      const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+      return ratio * videoDuration;
+    },
+    [videoDuration]
+  );
+
+  const handleSeekPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (videoDuration <= 0) return;
+      e.stopPropagation();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {}
+      const nextTime = calcSeekTimeFromClientX(e.clientX);
+      isDraggingSeekRef.current = true;
+      dragSeekTimeRef.current = nextTime;
+      setIsDraggingSeek(true);
+      setDragSeekTime(nextTime);
+      setShowControls(true);
+      if (hideControlsTimerRef.current) {
+        clearTimeout(hideControlsTimerRef.current);
+        hideControlsTimerRef.current = null;
+      }
+    },
+    [videoDuration, calcSeekTimeFromClientX]
+  );
+
+  const handleSeekPointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!isDraggingSeekRef.current) return;
+      e.stopPropagation();
+      const nextTime = calcSeekTimeFromClientX(e.clientX);
+      dragSeekTimeRef.current = nextTime;
+      setDragSeekTime(nextTime);
+    },
+    [calcSeekTimeFromClientX]
+  );
+
+  const finishSeekDrag = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!isDraggingSeekRef.current) return;
+      e.stopPropagation();
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {}
+      const finalTime =
+        e.type === "pointercancel"
+          ? dragSeekTimeRef.current
+          : calcSeekTimeFromClientX(e.clientX);
+
+      isDraggingSeekRef.current = false;
+      setIsDraggingSeek(false);
+      setCurrentVideoTime(finalTime);
+
       const player = ytPlayerRef.current;
       if (player && typeof player.seekTo === "function") {
         try {
-          player.seekTo(nextVal, true);
+          player.seekTo(finalTime, true);
         } catch {}
       }
-      revealControlsTemporarily();
+      scheduleHideControls(isPlaying);
     },
-    [revealControlsTemporarily]
+    [calcSeekTimeFromClientX, isPlaying, scheduleHideControls]
   );
 
   const toggleMute = useCallback(() => {
@@ -754,9 +894,17 @@ export function LessonWorkspaceView({
     if (!container) return;
     try {
       if (!document.fullscreenElement) {
-        await container.requestFullscreen();
+        if (typeof container.requestFullscreen === "function") {
+          await container.requestFullscreen();
+        }
+        try {
+          await (screen.orientation as any)?.lock?.("landscape");
+        } catch {}
       } else {
         await document.exitFullscreen();
+        try {
+          (screen.orientation as any)?.unlock?.();
+        } catch {}
       }
     } catch {}
     revealControlsTemporarily();
@@ -1103,8 +1251,9 @@ export function LessonWorkspaceView({
 
   const totalHomeworkCount = quizHomeworks.length + driveHomeworks.length;
   const totalTestCount = quizTests.length + driveTests.length;
+  const displayedTime = isDraggingSeek ? dragSeekTime : currentVideoTime;
   const progressPercent =
-    videoDuration > 0 ? Math.min(100, Math.max(0, (currentVideoTime / videoDuration) * 100)) : 0;
+    videoDuration > 0 ? Math.min(100, Math.max(0, (displayedTime / videoDuration) * 100)) : 0;
 
   return (
     <div className="fixed inset-0 z-[100] bg-[#F1F5F9] antialiased text-slate-800 tracking-tight flex flex-col overflow-hidden">
@@ -1177,7 +1326,7 @@ export function LessonWorkspaceView({
                 type="button"
                 onClick={() => {
                   setVideoTab("lecture");
-                  setIsVideoLoading(true);
+                  setIsDriveLoading(true);
                 }}
                 className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-2 cursor-pointer ${
                   videoTab === "lecture"
@@ -1202,7 +1351,7 @@ export function LessonWorkspaceView({
                 type="button"
                 onClick={() => {
                   setVideoTab("homework_solution");
-                  setIsVideoLoading(true);
+                  setIsDriveLoading(true);
                 }}
                 className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-2 cursor-pointer ${
                   videoTab === "homework_solution"
@@ -1224,7 +1373,7 @@ export function LessonWorkspaceView({
               </button>
             </div>
 
-            {/* KHUNG VIDEO: CUSTOM YOUTUBE PLAYER (OVERSCAN CROP) HOẶC GOOGLE DRIVE IFRAME */}
+            {/* KHUNG VIDEO: CUSTOM YOUTUBE PLAYER (MOBILE-FIRST + SCALE 1.16) HOẶC GOOGLE DRIVE IFRAME */}
             {youtubeVideoId ? (
               <div className="space-y-2">
                 <div
@@ -1232,84 +1381,98 @@ export function LessonWorkspaceView({
                   onMouseMove={revealControlsTemporarily}
                   onMouseEnter={revealControlsTemporarily}
                   onTouchStart={revealControlsTemporarily}
-                  className="aspect-video bg-slate-950 rounded-xl overflow-hidden relative select-none group border border-slate-200/90"
+                  className="bg-black rounded-xl overflow-hidden relative select-none group aspect-video w-full"
                 >
-                  {/* Vùng gắn YouTube IFrame API với Overscan Crop che sạch lớp phủ trên/dưới */}
+                  {/* Vùng gắn YouTube IFrame API (scale 1.16 đồng đều 2 chiều, xóa sạch viền trắng & lớp phủ) */}
                   <div
                     ref={ytHostRef}
-                    className="absolute inset-x-0 -top-[62px] h-[calc(100%+124px)] pointer-events-none"
+                    className="absolute inset-0 w-full h-full pointer-events-none scale-[1.16] origin-center"
                   />
 
-                  {/* Lớp phủ bắt click Play/Pause */}
-                  <div
-                    onClick={togglePlayPause}
-                    className="absolute inset-0 z-10 cursor-pointer flex items-center justify-center"
-                  >
-                    {!isPlaying && !isVideoLoading && (
-                      <div className="w-12 h-12 rounded-full bg-slate-900/75 text-white border border-white/20 backdrop-blur-xs flex items-center justify-center transition-transform hover:scale-105">
-                        <Play className="w-5 h-5 fill-white ml-0.5" />
-                      </div>
-                    )}
-                  </div>
+                  {/* Thanh nạp siêu mảnh ở mép trên khi đang buffering sau khi đã onReady (không che giữa màn hình) */}
+                  {isPlayerReady && isBuffering && (
+                    <div className="absolute top-0 inset-x-0 h-0.5 bg-[#1D4ED8] animate-pulse z-30 pointer-events-none" />
+                  )}
 
-                  {/* Trạng thái đang tải video */}
-                  {isVideoLoading && (
-                    <div className="absolute inset-0 z-20 bg-slate-950/70 flex flex-col items-center justify-center text-white/90 gap-2 pointer-events-none">
-                      <Loader2 className="w-7 h-7 text-white animate-spin" />
-                      <span className="text-xs font-medium">
-                        Đang tải video bài học...
+                  {/* Trạng thái chuẩn bị 1 lần duy nhất trước khi onReady (nền đen sạch, không vòng xoay giữa) */}
+                  {!isPlayerReady && (
+                    <div className="absolute inset-0 z-20 bg-black flex items-center justify-center pointer-events-none">
+                      <span className="text-xs font-medium text-white/75 tracking-wide">
+                        Đang kết nối bài giảng...
                       </span>
                     </div>
                   )}
 
-                  {/* Thanh điều khiển Custom TCT Study (tự ẩn sau 2.5s không di chuột) */}
+                  {/* Lớp phủ tương tác Play/Pause & Chạm đúp nửa trái/phải để tua -10s/+10s */}
+                  <div
+                    onClick={handleVideoSurfaceClick}
+                    className="absolute inset-0 z-10 cursor-pointer flex items-center justify-center"
+                  >
+                    {isPlayerReady && !isPlaying && (
+                      <div className="w-10 h-10 rounded-full bg-black/50 text-white border border-white/25 flex items-center justify-center pointer-events-none">
+                        <Play className="w-4 h-4 fill-white ml-0.5" />
+                      </div>
+                    )}
+
+                    {/* Phản hồi chạm đúp tua nhanh nửa trái / phải */}
+                    {doubleTapFeedback === "left" && (
+                      <div className="absolute left-6 sm:left-10 px-2.5 py-1 rounded-full bg-black/65 text-white text-xs font-semibold flex items-center gap-1 pointer-events-none">
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>-10s</span>
+                      </div>
+                    )}
+                    {doubleTapFeedback === "right" && (
+                      <div className="absolute right-6 sm:right-10 px-2.5 py-1 rounded-full bg-black/65 text-white text-xs font-semibold flex items-center gap-1 pointer-events-none">
+                        <span>+10s</span>
+                        <RotateCw className="w-3.5 h-3.5" />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Thanh điều khiển Custom TCT Study (tự ẩn sau 2.5s không di chuột / chạm) */}
                   <div
                     onClick={(e) => e.stopPropagation()}
-                    className={`absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-slate-950/90 via-slate-950/50 to-transparent px-3.5 py-2.5 transition-opacity duration-200 ${
-                      showControls || !isPlaying
+                    className={`absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/90 via-black/55 to-transparent px-2.5 sm:px-3.5 pb-2 pt-3 transition-opacity duration-200 ${
+                      showControls || !isPlaying || isDraggingSeek
                         ? "opacity-100 pointer-events-auto"
                         : "opacity-0 pointer-events-none"
                     }`}
                   >
-                    {/* Thanh tua tiến độ */}
-                    <div className="relative flex items-center mb-2">
-                      <div className="w-full h-1.5 bg-white/25 rounded-full overflow-hidden relative">
+                    {/* Thanh tua cảm ứng 60fps: vùng chạm rộng py-2.5 + touch-none, vạch mảnh h-1 */}
+                    <div
+                      ref={seekBarRef}
+                      onPointerDown={handleSeekPointerDown}
+                      onPointerMove={handleSeekPointerMove}
+                      onPointerUp={finishSeekDrag}
+                      onPointerCancel={finishSeekDrag}
+                      role="slider"
+                      aria-label="Tiến độ video"
+                      aria-valuemin={0}
+                      aria-valuemax={Math.floor(videoDuration)}
+                      aria-valuenow={Math.floor(displayedTime)}
+                      className="py-2.5 cursor-pointer touch-none flex items-center"
+                    >
+                      <div className="w-full h-1 bg-white/30 rounded-full relative">
                         <div
-                          className="h-full bg-[#1D4ED8] rounded-full transition-[width] duration-100"
+                          className="h-full bg-[#1D4ED8] rounded-full"
                           style={{ width: `${progressPercent}%` }}
                         />
+                        <div
+                          className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 rounded-full bg-[#1D4ED8] border-2 border-white transition-transform ${
+                            isDraggingSeek ? "w-3.5 h-3.5 scale-110" : "w-2.5 h-2.5"
+                          }`}
+                          style={{ left: `${progressPercent}%` }}
+                        />
                       </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={videoDuration || 100}
-                        step={0.5}
-                        value={Math.min(currentVideoTime, videoDuration || 100)}
-                        onMouseDown={() => {
-                          isSeekingRef.current = true;
-                        }}
-                        onMouseUp={() => {
-                          isSeekingRef.current = false;
-                        }}
-                        onTouchStart={() => {
-                          isSeekingRef.current = true;
-                        }}
-                        onTouchEnd={() => {
-                          isSeekingRef.current = false;
-                        }}
-                        onChange={handleSeekSliderChange}
-                        aria-label="Tiến độ video"
-                        className="absolute inset-0 w-full h-4 -top-1 opacity-0 cursor-pointer"
-                      />
                     </div>
 
-                    {/* Hàng nút điều khiển */}
-                    <div className="flex items-center justify-between gap-2 text-white">
-                      <div className="flex items-center gap-1.5 sm:gap-2">
+                    {/* Hàng nút điều khiển tối ưu mobile-first */}
+                    <div className="flex items-center justify-between gap-1.5 text-white">
+                      <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
                         <button
                           type="button"
                           onClick={togglePlayPause}
-                          className="p-1.5 rounded-lg hover:bg-white/15 transition cursor-pointer"
+                          className="p-1.5 rounded-lg hover:bg-white/15 active:bg-white/20 transition cursor-pointer shrink-0"
                           title={isPlaying ? "Tạm dừng" : "Phát tiếp"}
                         >
                           {isPlaying ? (
@@ -1322,7 +1485,7 @@ export function LessonWorkspaceView({
                         <button
                           type="button"
                           onClick={() => seekByDelta(-10)}
-                          className="p-1.5 rounded-lg hover:bg-white/15 transition cursor-pointer flex items-center gap-0.5 text-[10px] font-semibold"
+                          className="p-1.5 rounded-lg hover:bg-white/15 active:bg-white/20 transition cursor-pointer flex items-center gap-0.5 text-[10px] font-semibold shrink-0"
                           title="Tua lùi 10 giây"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
@@ -1332,17 +1495,18 @@ export function LessonWorkspaceView({
                         <button
                           type="button"
                           onClick={() => seekByDelta(10)}
-                          className="p-1.5 rounded-lg hover:bg-white/15 transition cursor-pointer flex items-center gap-0.5 text-[10px] font-semibold"
+                          className="p-1.5 rounded-lg hover:bg-white/15 active:bg-white/20 transition cursor-pointer flex items-center gap-0.5 text-[10px] font-semibold shrink-0"
                           title="Tua tiến 10 giây"
                         >
                           <RotateCw className="w-3.5 h-3.5" />
                           <span className="hidden sm:inline">10s</span>
                         </button>
 
+                        {/* Ẩn nút loa trên điện thoại để các nút cốt lõi rộng rãi, dễ bấm bằng ngón cái */}
                         <button
                           type="button"
                           onClick={toggleMute}
-                          className="p-1.5 rounded-lg hover:bg-white/15 transition cursor-pointer"
+                          className="hidden sm:flex p-1.5 rounded-lg hover:bg-white/15 transition cursor-pointer shrink-0"
                           title={isMuted ? "Bật tiếng" : "Tắt tiếng"}
                         >
                           {isMuted ? (
@@ -1352,12 +1516,12 @@ export function LessonWorkspaceView({
                           )}
                         </button>
 
-                        <span className="text-[11px] font-medium tabular-nums text-white/90 ml-0.5">
-                          {formatSeconds(currentVideoTime)} / {formatSeconds(videoDuration)}
+                        <span className="text-[11px] font-medium tabular-nums text-white/90 ml-0.5 truncate">
+                          {formatSeconds(displayedTime)} / {formatSeconds(videoDuration)}
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
                         <button
                           type="button"
                           onClick={cyclePlaybackRate}
@@ -1371,16 +1535,16 @@ export function LessonWorkspaceView({
                           type="button"
                           onClick={() => setIsAiDrawerOpen(true)}
                           className="px-2 py-1 rounded-md bg-[#1D4ED8] hover:bg-blue-700 text-white text-[11px] font-semibold transition flex items-center gap-1 cursor-pointer"
-                          title="Mở Trợ giảng AI để dán ảnh bài giảng và hỏi đáp"
+                          title="Mở Trợ giảng AI để gửi ảnh bài giảng và hỏi đáp"
                         >
                           <Sparkles className="w-3.5 h-3.5" />
-                          <span className="hidden sm:inline">Hỏi AI</span>
+                          <span>Hỏi AI</span>
                         </button>
 
                         <button
                           type="button"
                           onClick={toggleFullscreen}
-                          className="p-1.5 rounded-lg hover:bg-white/15 transition cursor-pointer"
+                          className="p-1.5 rounded-lg hover:bg-white/15 active:bg-white/20 transition cursor-pointer"
                           title={isFullscreen ? "Thoát toàn màn hình" : "Toàn màn hình"}
                         >
                           {isFullscreen ? (
@@ -1397,11 +1561,11 @@ export function LessonWorkspaceView({
                 {/* Thanh trạng thái nhỏ gọn ngay dưới khung video */}
                 <div className="flex flex-wrap items-center justify-between gap-2 px-1">
                   <span className="text-[11px] text-slate-500 font-medium">
-                    Đang xem tại mốc{" "}
+                    Mốc{" "}
                     <span className="font-semibold text-slate-700 tabular-nums">
-                      {formatSeconds(currentVideoTime)}
+                      {formatSeconds(displayedTime)}
                     </span>{" "}
-                    • Nhấn vào video để phát / tạm dừng
+                    • Chạm đúp 2 bên để tua ±10s
                   </span>
                   <button
                     type="button"
@@ -1409,26 +1573,23 @@ export function LessonWorkspaceView({
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50/50 text-[#1D4ED8] border border-slate-200/90 text-xs font-semibold transition cursor-pointer"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>Hỏi Gia sư AI (Dán ảnh Ctrl + V)</span>
+                    <span>Hỏi Gia sư AI</span>
                   </button>
                 </div>
               </div>
             ) : fallbackEmbedUrl ? (
               <div className="space-y-2">
-                <div className="bg-slate-100/80 border border-slate-200/90 rounded-xl overflow-hidden aspect-video w-full relative flex items-center justify-center">
-                  {isVideoLoading && (
-                    <div className="absolute inset-0 bg-slate-100/90 flex flex-col items-center justify-center text-slate-500 gap-2 z-10">
-                      <Loader2 className="w-7 h-7 text-[#1D4ED8] animate-spin" />
-                      <span className="text-xs font-medium text-slate-600">
-                        Đang chuẩn bị video bài học...
-                      </span>
+                <div className="bg-black rounded-xl overflow-hidden aspect-video w-full relative flex items-center justify-center">
+                  {isDriveLoading && (
+                    <div className="absolute inset-0 bg-black flex items-center justify-center text-white/75 z-10 pointer-events-none">
+                      <span className="text-xs font-medium">Đang kết nối bài giảng...</span>
                     </div>
                   )}
                   <iframe
                     src={fallbackEmbedUrl}
                     className="w-full h-full border-0"
                     allowFullScreen
-                    onLoad={() => setIsVideoLoading(false)}
+                    onLoad={() => setIsDriveLoading(false)}
                     allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                     title={currentPlayingVideo?.title || "Video bài học"}
                   />
@@ -1441,7 +1602,7 @@ export function LessonWorkspaceView({
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50/50 text-[#1D4ED8] border border-slate-200/90 text-xs font-semibold transition cursor-pointer"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>Hỏi Gia sư AI (Dán ảnh Ctrl + V)</span>
+                    <span>Hỏi Gia sư AI</span>
                   </button>
                 </div>
               </div>
@@ -1484,7 +1645,7 @@ export function LessonWorkspaceView({
                         key={vid.id || idx}
                         type="button"
                         onClick={() => {
-                          setIsVideoLoading(true);
+                          setIsDriveLoading(true);
                           if (videoTab === "lecture") setSelectedLectureIdx(idx);
                           else setSelectedSolutionIdx(idx);
                         }}
@@ -1987,9 +2148,9 @@ export function LessonWorkspaceView({
         </div>
       </main>
 
-      {/* 3. NGĂN CHAT TRỢ GIẢNG AI (VIDEO_QA) CỐ ĐỊNH GÓC DƯỚI PHẢI */}
+      {/* 3. NGĂN CHAT TRỢ GIẢNG AI (BOTTOM-SHEET TRÊN MOBILE, GÓC DƯỚI PHẢI TRÊN DESKTOP) */}
       {isAiDrawerOpen && (
-        <div className="fixed bottom-4 right-4 left-4 sm:left-auto sm:w-[370px] max-w-[calc(100vw-2rem)] h-[480px] max-h-[82vh] z-[150] bg-white rounded-2xl border border-slate-200/90 shadow-lg flex flex-col overflow-hidden text-left">
+        <div className="fixed inset-x-2 bottom-2 h-[72vh] sm:inset-auto sm:bottom-4 sm:right-4 sm:w-[370px] sm:h-[480px] max-h-[85vh] z-[150] bg-white rounded-2xl border border-slate-200/90 shadow-lg flex flex-col overflow-hidden text-left">
           {/* Header ngăn chat AI */}
           <div className="bg-white border-b border-slate-200/90 px-3.5 py-2.5 flex items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-2 min-w-0">
@@ -1999,7 +2160,7 @@ export function LessonWorkspaceView({
                   Trợ giảng AI
                 </h3>
                 <p className="text-[10px] text-slate-500 truncate">
-                  Mốc video: {formatSeconds(currentVideoTime)} • Hỗ trợ Ctrl + V dán ảnh
+                  Mốc video: {formatSeconds(displayedTime)} • Hỗ trợ dán hoặc tải ảnh
                 </p>
               </div>
             </div>
@@ -2061,7 +2222,7 @@ export function LessonWorkspaceView({
                 </p>
                 <p className="text-xs text-slate-500 leading-relaxed">
                   Cắt ảnh đoạn bài giảng (Win + Shift + S) rồi nhấn Ctrl + V dán vào đây, hoặc bấm
-                  biểu tượng ảnh để tải lên.
+                  biểu tượng ảnh để tải lên từ máy / điện thoại.
                 </p>
               </div>
             ) : (
@@ -2119,7 +2280,7 @@ export function LessonWorkspaceView({
                     Đã đính kèm ảnh bài giảng
                   </p>
                   <p className="text-[10px] text-slate-400">
-                    Mốc {formatSeconds(currentVideoTime)} • Đã tối ưu dung lượng
+                    Mốc {formatSeconds(displayedTime)} • Đã tối ưu dung lượng
                   </p>
                 </div>
                 <button
