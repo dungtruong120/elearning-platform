@@ -583,6 +583,8 @@ export function LessonWorkspaceView({
 
     const disableCaptions = (targetPlayer: any) => {
       try {
+        targetPlayer?.setOption?.("captions", "track", {});
+        targetPlayer?.setOption?.("cc", "track", {});
         targetPlayer?.unloadModule?.("captions");
         targetPlayer?.unloadModule?.("cc");
       } catch {}
