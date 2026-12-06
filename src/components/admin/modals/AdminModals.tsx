@@ -3609,12 +3609,24 @@ export default function AdminModals(props: AdminModalsProps) {
           initialData={
             editingExamData
               ? {
+                  ...editingExamData,
+                  id: editingExamData.id,
                   title: editingExamData.title,
                   category: editingExamData.category,
                   exam_format: editingExamData.exam_format,
+                  hsa_parts_count: editingExamData.hsa_parts_count,
                   duration_minutes: editingExamData.duration_minutes,
                   sections: editingExamData.data || editingExamData.sections,
-                  mediaMap: editingExamData.media_map || editingExamData.mediaMap
+                  data: editingExamData.data || editingExamData.sections,
+                  mediaMap: editingExamData.media_map || editingExamData.mediaMap,
+                  driveUrl: editingExamData.driveUrl,
+                  attachments: editingExamData.attachments,
+                  solutionVideoUrl: editingExamData.solutionVideoUrl,
+                  allowRetake: editingExamData.allowRetake,
+                  allowViewFile: editingExamData.allowViewFile,
+                  target_mode: editingExamData.target_mode,
+                  created_at: editingExamData.created_at,
+                  createdAt: editingExamData.createdAt || editingExamData.created_at
                 }
               : undefined
           }
