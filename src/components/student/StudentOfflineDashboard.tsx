@@ -15,6 +15,7 @@ import { DigitalAnswerSheetView } from "@/components/student/paper/DigitalAnswer
 import { PaperScanModal } from "@/components/student/paper/PaperScanModal";
 import { PaperReviewView } from "@/components/student/paper/PaperReviewView";
 import { Profile, ExamAttempt } from "@/types";
+import { SeasonalDashboardOverlay, SeasonalGreetingBanner } from "@/components/common/SeasonalTheme";
 import { supabase } from "@/lib/supabaseClient";
 import { useAutoSyncAttempts } from "@/hooks/useAutoSyncAttempts";
 import {
@@ -2855,9 +2856,10 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
                 {/* ================================================================= */}
                 {/* TAB 1: `overview` (TỔNG QUAN — 3 KHỐI TINH GỌN "HÔM NAY CẦN LÀM GÌ?") */}
                 {/* ================================================================= */}
-                {activeTab === "overview" && (
-                  <div className="w-full max-w-5xl mx-auto space-y-4 text-left">
-                    {/* KHỐI 1: THANH CHÀO MỪNG 1 DÒNG GỌN GÀNG + NÚT LÀM MỚI */}
+               {activeTab === "overview" && (
+  <div className="w-full max-w-5xl mx-auto space-y-4 text-left">
+    <SeasonalGreetingBanner />
+    {/* KHỐI 1: THANH CHÀO MỪNG 1 DÒNG GỌN GÀNG + NÚT LÀM MỚI */}
                     <div className="bg-white rounded-xl p-4 border border-slate-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
                         <span className="text-sm font-bold text-slate-900">
@@ -4157,7 +4159,7 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
         }}
       />
 
-      {activePaperScanState && (
+     {activePaperScanState && (
         <SafePaperScanModal
           isOpen={Boolean(activePaperScanState)}
           onClose={() => setActivePaperScanState(null)}
@@ -4169,8 +4171,9 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
           onComplete={handleDashboardPaperScanCompleted}
         />
       )}
+
+      <SeasonalDashboardOverlay />
     </div>
   );
 }
-
 export default StudentOfflineDashboard;
