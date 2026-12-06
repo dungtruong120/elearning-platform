@@ -15,7 +15,7 @@ import {
   X
 } from "lucide-react";
 import { Profile } from "@/types";
-import { SeasonalLogoHat } from "@/components/common/SeasonalTheme";
+import { SeasonalLogoHat, SeasonalSidebarDecor } from "@/components/common/SeasonalTheme";
 interface SidebarProps {
   user: Profile;
   activeTab: string;
@@ -82,11 +82,13 @@ export function Sidebar({
   return (
     <>
       {/* 1. SIDEBAR DESKTOP */}
-      <aside className="hidden md:flex w-60 bg-gradient-to-b from-[#1E40AF] to-[#1D4ED8] border-r border-blue-800/40 text-white flex-col shrink-0 p-4 h-screen select-none">
-        <div className="flex items-center gap-3 px-2 mb-6 shrink-0">
-        <div className="w-9 h-9 bg-white text-[#1E40AF] rounded-xl flex items-center justify-center font-black text-xs shadow-xs relative">
-  <SeasonalLogoHat />
-  TCT
+     <aside className="hidden md:flex w-60 bg-gradient-to-b from-[#1E40AF] to-[#1D4ED8] border-r border-blue-800/40 text-white flex-col shrink-0 p-4 h-screen select-none relative overflow-hidden">
+        <SeasonalSidebarDecor />
+
+        <div className="flex items-center gap-3 px-2 mb-6 shrink-0 relative z-10">
+          <div className="w-9 h-9 bg-white text-[#1E40AF] rounded-xl flex items-center justify-center font-black text-xs shadow-xs relative">
+            <SeasonalLogoHat />
+            TCT
 </div>
           <div className="min-w-0">
             <h1 className="font-bold text-[14.5px] text-white tracking-tight leading-none">
