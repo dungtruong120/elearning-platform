@@ -229,6 +229,87 @@ function isHsaExamItem(exam?: any, attempt?: any): boolean {
 }
 
 /**
+ * KHỬ TRÙNG LẶP ĐỀ THI (CÙNG TIÊU ĐỀ CHUẨN HÓA + CÙNG PHÂN HỆ THPT / HSA):
+ * Giữ lại 1 bản ghi mới nhất (ưu tiên `updated_at` / `created_at` mới hơn, hoặc có `solutionVideoUrl` / `attachments`),
+ * đồng thời giữ lại link video & tài liệu đính kèm nếu bản cũ có mà bản mới chưa gắn.
+ */
+function deduplicatePracticeExams(examsList: any[]): any[] {
+  if (!Array.isArray(examsList) || examsList.length === 0) return [];
+
+  const getExamTimestamp = (ex: any): number => {
+    const raw = ex?.updated_at || ex?.created_at || ex?.createdAt;
+    if (!raw) return 0;
+    const t = new Date(raw).getTime();
+    return isNaN(t) ? 0 : t;
+  };
+
+  const getExamRichnessScore = (ex: any): number => {
+    let score = 0;
+    if (String(ex?.solutionVideoUrl || ex?.solution_video_url || ex?.videoUrl || "").trim()) {
+      score += 4;
+    }
+    if (Array.isArray(ex?.attachments) && ex.attachments.length > 0) {
+      score += 3;
+    }
+    if (String(ex?.driveUrl || "").trim()) {
+      score += 2;
+    }
+    if (Number(ex?.duration_minutes) > 0) {
+      score += 1;
+    }
+    return score;
+  };
+
+  const dedupMap = new Map<string, any>();
+
+  examsList.forEach((ex: any) => {
+    if (!ex) return;
+    const normTitle = normalizeStr(ex.title || "");
+    const track = isHsaExamItem(ex) ? "hsa" : "thpt";
+    const key = normTitle ? `${normTitle}__${track}` : String(ex.id || Math.random());
+
+    const existing = dedupMap.get(key);
+    if (!existing) {
+      dedupMap.set(key, ex);
+      return;
+    }
+
+    const existingTs = getExamTimestamp(existing);
+    const candidateTs = getExamTimestamp(ex);
+
+    let winner = existing;
+    let loser = ex;
+
+    if (candidateTs > existingTs) {
+      winner = ex;
+      loser = existing;
+    } else if (candidateTs === existingTs) {
+      if (getExamRichnessScore(ex) > getExamRichnessScore(existing)) {
+        winner = ex;
+        loser = existing;
+      }
+    }
+
+    dedupMap.set(key, {
+      ...winner,
+      solutionVideoUrl:
+        winner.solutionVideoUrl ||
+        winner.solution_video_url ||
+        loser.solutionVideoUrl ||
+        loser.solution_video_url ||
+        "",
+      attachments:
+        Array.isArray(winner.attachments) && winner.attachments.length > 0
+          ? winner.attachments
+          : loser.attachments,
+      driveUrl: winner.driveUrl || loser.driveUrl || ""
+    });
+  });
+
+  return Array.from(dedupMap.values());
+}
+
+/**
  * KIỂM TRA BẢN GHI LƯỢT LÀM BÀI CÓ ĐIỂM THẬT HỢP LỆ HAY CHƯA
  */
 function hasValidAttemptScore(att?: any): boolean {
@@ -1266,7 +1347,8 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
         }
 
         if (dbExams && Array.isArray(dbExams)) {
-          const slimForCache = dbExams.map((ex: any) => ({
+          const dedupedDbExams = deduplicatePracticeExams(dbExams);
+          const slimForCache = dedupedDbExams.map((ex: any) => ({
             id: ex.id,
             title: ex.title,
             category: ex.category,
@@ -1287,7 +1369,7 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
             prev.forEach((p) => {
               if (p?.id) prevMap.set(String(p.id), p);
             });
-            return dbExams!.map((ex: any) => {
+            return dedupedDbExams.map((ex: any) => {
               const cached = prevMap.get(String(ex.id));
               return {
                 ...cached,
@@ -1844,9 +1926,9 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
     );
   }, [flatHsaLessons, searchQuery]);
 
-  // PHÂN TÁCH TUYỆT ĐỐI 2 NHÓM ĐỀ THI: ĐỀ THPT (LOẠI BỎ 100% HSA, ĐỀ KT ĐỊNH KỲ & BTVN) & ĐỀ ĐGNL HSA
+  // PHÂN TÁCH TUYỆT ĐỐI 2 NHÓM ĐỀ THI & KHỬ TRÙNG LẶP THÔNG MINH
   const thptPracticeExams = useMemo(() => {
-    return (practiceExams || []).filter((e: any) => {
+    const filtered = (practiceExams || []).filter((e: any) => {
       const tMode = (e?.target_mode || "all").toLowerCase();
       return (
         (tMode === "offline" || tMode === "all") &&
@@ -1854,13 +1936,15 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
         !isExcludedFromThptPractice(e)
       );
     });
+    return deduplicatePracticeExams(filtered);
   }, [practiceExams]);
 
   const hsaPracticeExams = useMemo(() => {
-    return (practiceExams || []).filter((e: any) => {
+    const filtered = (practiceExams || []).filter((e: any) => {
       const tMode = (e?.target_mode || "all").toLowerCase();
       return (tMode === "offline" || tMode === "all") && isHsaExamItem(e);
     });
+    return deduplicatePracticeExams(filtered);
   }, [practiceExams]);
 
   // ĐẾM SỐ BÀI HỌC THPT THEO 4 PHÂN MÔN
