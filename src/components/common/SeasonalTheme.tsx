@@ -516,7 +516,8 @@ export function SeasonalHeaderAccent() {
  * 3. SLOT BANNER TỔNG QUAN: Tích hợp Hộp quà bí ẩn hàng ngày (Daily Christmas Mystery Box)
  */
 export function SeasonalGreetingBanner() {
-  const [dismissed, setDismissed] = useState<boolean>(true);
+  const { fxEnabled, mounted } = useSeasonalFxEnabled();
+  const [dismissed, setDismissed] = useState<boolean>(false);
   const [giftOpened, setGiftOpened] = useState<boolean>(false);
   const [giftMessage, setGiftMessage] = useState<string>("");
   const [showGiftBurst, setShowGiftBurst] = useState<boolean>(false);
@@ -524,10 +525,6 @@ export function SeasonalGreetingBanner() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
-      const isHidden =
-        window.sessionStorage.getItem(STORAGE_BANNER_DISMISSED_KEY) === "true";
-      setDismissed(isHidden);
-
       const todayKey = getTodayDateKey();
       const storageGiftKey = `tct_xmas_gift_opened_${todayKey}`;
       const savedGift = window.localStorage.getItem(storageGiftKey);
@@ -539,12 +536,10 @@ export function SeasonalGreetingBanner() {
             : savedGift
         );
       }
-    } catch {
-      setDismissed(false);
-    }
+    } catch {}
   }, []);
 
-  if (ACTIVE_SEASON === "none" || dismissed) return null;
+  if (ACTIVE_SEASON === "none" || !mounted || !fxEnabled || dismissed) return null;
 
   const config = SEASON_CONFIGS[ACTIVE_SEASON];
 
@@ -571,11 +566,6 @@ export function SeasonalGreetingBanner() {
 
   const handleDismiss = () => {
     setDismissed(true);
-    if (typeof window !== "undefined") {
-      try {
-        window.sessionStorage.setItem(STORAGE_BANNER_DISMISSED_KEY, "true");
-      } catch {}
-    }
   };
 
   return (
