@@ -2909,6 +2909,12 @@ export function AzotaExamConfigModal(props: AzotaExamConfigModalProps) {
     });
 
     const existingId = targetBaseExam?.id || initialData?.id;
+    const existingCreatedAt =
+      targetBaseExam?.created_at ||
+      targetBaseExam?.createdAt ||
+      initialData?.created_at ||
+      initialData?.createdAt ||
+      new Date().toISOString();
 
     const examPayload = {
       id: existingId || "exam-" + Date.now(),
@@ -2923,7 +2929,14 @@ export function AzotaExamConfigModal(props: AzotaExamConfigModalProps) {
       total_points: totalMaxPoints,
       mediaMap: mediaMap,
       media_map: mediaMap,
-      createdAt: targetBaseExam?.createdAt || initialData?.createdAt || new Date().toISOString(),
+      driveUrl: targetBaseExam?.driveUrl ?? initialData?.driveUrl,
+      attachments: targetBaseExam?.attachments ?? initialData?.attachments,
+      solutionVideoUrl: targetBaseExam?.solutionVideoUrl ?? initialData?.solutionVideoUrl,
+      allowRetake: targetBaseExam?.allowRetake ?? initialData?.allowRetake,
+      allowViewFile: targetBaseExam?.allowViewFile ?? initialData?.allowViewFile,
+      target_mode: targetBaseExam?.target_mode ?? initialData?.target_mode,
+      created_at: existingCreatedAt,
+      createdAt: existingCreatedAt,
       updated_at: new Date().toISOString()
     };
 
