@@ -2,10 +2,21 @@
 
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { 
-  Calendar as CalendarIcon, Clock, Video, CheckCircle2, 
-  MapPin, ChevronLeft, ChevronRight, CalendarDays, 
-  Plus, Trash2, X
+import {
+  Calendar as CalendarIcon,
+  Clock,
+  Video,
+  CheckCircle2,
+  MapPin,
+  ChevronLeft,
+  ChevronRight,
+  CalendarDays,
+  Plus,
+  Trash2,
+  X,
+  BookOpen,
+  ExternalLink,
+  ChevronDown
 } from "lucide-react";
 import { Profile, OnlineSession, AttendanceRecord, STANDARD_SHIFTS } from "@/types";
 import { supabase } from "@/lib/supabaseClient";
@@ -14,11 +25,14 @@ interface ScheduleViewProps {
   profile?: Profile | null;
   mode?: "online" | "offline" | "all";
   isAdmin?: boolean;
+  onOpenLessonById?: (lessonId: string) => void;
 }
 
-export function parseTimeSlotMinutes(timeSlot?: string): { startMinutes: number; endMinutes: number } | null {
+export function parseTimeSlotMinutes(
+  timeSlot?: string
+): { startMinutes: number; endMinutes: number } | null {
   if (!timeSlot || !timeSlot.includes("-")) return null;
-  const parts = timeSlot.split("-").map(s => s.trim());
+  const parts = timeSlot.split("-").map((s) => s.trim());
   if (parts.length < 2) return null;
 
   const parsePart = (str: string) => {
@@ -35,7 +49,11 @@ export function parseTimeSlotMinutes(timeSlot?: string): { startMinutes: number;
   return { startMinutes: start, endMinutes: end };
 }
 
-export function isSameDate(sessDate?: string, sessIsoDate?: string, targetDate: Date = new Date()): boolean {
+export function isSameDate(
+  sessDate?: string,
+  sessIsoDate?: string,
+  targetDate: Date = new Date()
+): boolean {
   const d = String(targetDate.getDate()).padStart(2, "0");
   const m = String(targetDate.getMonth() + 1).padStart(2, "0");
   const y = targetDate.getFullYear();
@@ -47,7 +65,12 @@ export function isSameDate(sessDate?: string, sessIsoDate?: string, targetDate: 
   return false;
 }
 
-export default function ScheduleView({ profile, mode, isAdmin = false }: ScheduleViewProps) {
+export default function ScheduleView({
+  profile,
+  mode,
+  isAdmin = false,
+  onOpenLessonById
+}: ScheduleViewProps) {
   const [viewType, setViewType] = useState<"week" | "month">("week");
   const [sessions, setSessions] = useState<OnlineSession[]>([]);
   const [personalSchedules, setPersonalSchedules] = useState<any[]>([]);
@@ -74,18 +97,23 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
     return () => clearInterval(timer);
   }, []);
 
-  // TẢI LỊCH HỌC TRỰC TIẾP TỪ SUPABASE
+  // TẢI LỊCH HỌC TỐI ƯU EGRESS SUPABASE (KHÔNG SELECT *, BỎ CỘT guideImages NẶNG)
   const loadScheduleData = useCallback(async () => {
     try {
       const { data, error } = await supabase
         .from("sessions")
-        .select("*")
-        .order("created_at", { ascending: false });
+        .select(
+          "id, title, date, isoDate, shiftId, shiftName, timeSlot, meetingUrl, audience, target_mode, room, created_at"
+        )
+        .order("isoDate", { ascending: true })
+        .limit(60);
 
       if (!error && data && Array.isArray(data)) {
-        setSessions(data);
+        setSessions(data as OnlineSession[]);
         if (typeof window !== "undefined") {
-          localStorage.setItem("edunexus_online_sessions", JSON.stringify(data));
+          try {
+            localStorage.setItem("edunexus_online_sessions", JSON.stringify(data));
+          } catch {}
         }
       } else if (typeof window !== "undefined") {
         const savedSessions = localStorage.getItem("edunexus_online_sessions");
@@ -141,12 +169,32 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
     setTimeout(() => setSuccessToast(""), 3500);
   };
 
+  // MỞ THẲNG BÀI HỌC LIÊN KẾT
+  const handleOpenLinkedLesson = (lessonId: string) => {
+    const cleanId = lessonId.trim();
+    if (!cleanId) return;
+
+    if (onOpenLessonById) {
+      onOpenLessonById(cleanId);
+      return;
+    }
+
+    if (typeof window !== "undefined") {
+      try {
+        sessionStorage.setItem("edunexus_pending_lesson_id", cleanId);
+        window.dispatchEvent(
+          new CustomEvent("edunexus:open-lesson", { detail: { lessonId: cleanId } })
+        );
+        window.location.hash = "#courses";
+      } catch {}
+    }
+  };
+
   // BỘ LỌC CHUẨN XÁC: Hiển thị cả ca học "all" (Cả 2) và ca học đúng phân hệ
   const filteredSessions = useMemo(() => {
     if (isAdmin || mode === "all") return sessions;
-    return sessions.filter(sess => {
+    return sessions.filter((sess) => {
       const tMode = (sess.target_mode || sess.audience || "all").toLowerCase();
-      // Nếu là ca học cho cả 2, hoặc khớp phân hệ, hoặc có link Zoom/Meet thì học sinh đều được thấy
       if (tMode === "all" || tMode === studentMode) return true;
       if (sess.meetingUrl && sess.meetingUrl.trim() !== "") return true;
       return false;
@@ -157,7 +205,11 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
     (sess: OnlineSession, dayDate: Date): "past" | "live" | "upcoming" => {
       const now = currentTime;
       const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-      const startOfDay = new Date(dayDate.getFullYear(), dayDate.getMonth(), dayDate.getDate()).getTime();
+      const startOfDay = new Date(
+        dayDate.getFullYear(),
+        dayDate.getMonth(),
+        dayDate.getDate()
+      ).getTime();
 
       if (startOfDay < startOfToday) return "past";
       if (startOfDay > startOfToday) return "upcoming";
@@ -178,7 +230,7 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
   const activeLiveBannerSession = useMemo(() => {
     if (isAdmin) return null;
     const now = currentTime;
-    return filteredSessions.find(sess => {
+    return filteredSessions.find((sess) => {
       if (!isSameDate(sess.date, sess.isoDate, now)) return false;
       const slot = parseTimeSlotMinutes(sess.timeSlot);
       if (!slot) return false;
@@ -190,7 +242,7 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
   const isAttended = (sess: OnlineSession) => {
     if (!profile) return false;
     return attendanceRecords.some(
-      a =>
+      (a) =>
         a.studentId === profile.id &&
         ((a as any).sessionId === sess.id || a.sessionDate === sess.date) &&
         (a.status === "present" || a.status === "auto_present")
@@ -200,8 +252,11 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
   const handleCheckIn = (sess: OnlineSession) => {
     if (!profile) return;
     const now = new Date();
-    const timeStr = String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
-    const dateStr = sess.date || (String(now.getDate()).padStart(2, "0") + "/" + String(now.getMonth() + 1).padStart(2, "0"));
+    const timeStr =
+      String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
+    const dateStr =
+      sess.date ||
+      String(now.getDate()).padStart(2, "0") + "/" + String(now.getMonth() + 1).padStart(2, "0");
 
     const newRecord: AttendanceRecord = {
       id: "att-" + Date.now(),
@@ -215,7 +270,7 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
     };
 
     const updated = [
-      ...attendanceRecords.filter(a => !(a.studentId === profile.id && a.sessionDate === dateStr)),
+      ...attendanceRecords.filter((a) => !(a.studentId === profile.id && a.sessionDate === dateStr)),
       newRecord
     ];
     setAttendanceRecords(updated);
@@ -225,21 +280,28 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
         localStorage.setItem("edunexus_attendance", JSON.stringify(updated));
         localStorage.setItem("tct_attendance_records", JSON.stringify(updated));
         window.dispatchEvent(new Event("storage"));
-      } catch (e) {}
+      } catch {}
     }
 
-    if (sess.meetingUrl) {
+    const urlStr = String(sess.meetingUrl || "").trim();
+    if (urlStr.startsWith("lesson://")) {
+      showToast("Điểm danh thành công lúc " + timeStr + "! Đang mở bài học...");
+      handleOpenLinkedLesson(urlStr.replace("lesson://", ""));
+    } else if (urlStr) {
       showToast("Điểm danh thành công lúc " + timeStr + "! Đang mở lớp học...");
-      window.open(sess.meetingUrl, "_blank");
+      window.open(urlStr, "_blank");
     } else {
       showToast("Điểm danh thành công! Đã ghi nhận lúc " + timeStr + ".");
     }
   };
 
   const handleRejoin = (sess: OnlineSession) => {
-    if (sess.meetingUrl) {
+    const urlStr = String(sess.meetingUrl || "").trim();
+    if (urlStr.startsWith("lesson://")) {
+      handleOpenLinkedLesson(urlStr.replace("lesson://", ""));
+    } else if (urlStr) {
       showToast("Đang kết nối lại lớp học...");
-      window.open(sess.meetingUrl, "_blank");
+      window.open(urlStr, "_blank");
     }
   };
 
@@ -247,7 +309,8 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
     e.preventDefault();
     if (!personalForm.subject.trim()) return alert("Vui lòng nhập tên môn học!");
 
-    const shiftObj = STANDARD_SHIFTS.find(s => s.id === personalForm.shiftId) || STANDARD_SHIFTS[0];
+    const shiftObj =
+      STANDARD_SHIFTS.find((s) => s.id === personalForm.shiftId) || STANDARD_SHIFTS[0];
     const newPersonal = {
       id: "pers-" + Date.now(),
       subject: personalForm.subject.trim(),
@@ -283,12 +346,12 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
       room: "",
       teacher: ""
     });
-    showToast("Đã thêm môn \"" + newPersonal.subject + "\" vào " + newPersonal.dayOfWeek + "!");
+    showToast('Đã thêm môn "' + newPersonal.subject + '" vào ' + newPersonal.dayOfWeek + "!");
   };
 
   const handleDeletePersonalSchedule = (id: string, name: string) => {
-    if (!confirm("Bạn có chắc muốn xóa môn \"" + name + "\" khỏi lịch cá nhân?")) return;
-    const updated = personalSchedules.filter(p => p.id !== id);
+    if (!confirm('Bạn có chắc muốn xóa môn "' + name + '" khỏi lịch cá nhân?')) return;
+    const updated = personalSchedules.filter((p) => p.id !== id);
     setPersonalSchedules(updated);
     if (typeof window !== "undefined") {
       try {
@@ -296,15 +359,19 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
         window.dispatchEvent(new Event("storage"));
       } catch {}
     }
-    showToast("Đã xóa môn \"" + name + "\".");
+    showToast('Đã xóa môn "' + name + '".');
   };
 
   const weekDays = useMemo(() => {
     const now = currentTime;
     const currentDayOfWeek = now.getDay();
     const distanceToMonday = currentDayOfWeek === 0 ? -6 : 1 - currentDayOfWeek;
-    
-    const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + distanceToMonday + weekOffset * 7);
+
+    const monday = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() + distanceToMonday + weekOffset * 7
+    );
 
     const days: any[] = [];
     const dayLabels = ["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "Chủ Nhật"];
@@ -317,10 +384,14 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
       const isoStr = d.getFullYear() + "-" + monthNum + "-" + dayNum;
       const isToday = isSameDate(dateStr, isoStr, currentTime);
 
-      const dayCenterSessions = filteredSessions.filter(
-        s => isSameDate(s.date, s.isoDate, d) || (s.dayOfWeek === dayLabels[i] && weekOffset === 0)
-      );
-      const dayPersonalSessions = personalSchedules.filter(p => p.dayOfWeek === dayLabels[i]);
+      const dayCenterSessions = filteredSessions
+        .filter(
+          (s) =>
+            isSameDate(s.date, s.isoDate, d) ||
+            (s.dayOfWeek === dayLabels[i] && weekOffset === 0)
+        )
+        .sort((a, b) => String(a.timeSlot || "").localeCompare(String(b.timeSlot || "")));
+      const dayPersonalSessions = personalSchedules.filter((p) => p.dayOfWeek === dayLabels[i]);
 
       days.push({
         label: dayLabels[i],
@@ -356,8 +427,8 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
       const isToday = isSameDate(dateStr, isoStr, now);
       const dayOfWeekLabel = dayLabels[d.getDay()];
 
-      const centerMatch = filteredSessions.filter(s => isSameDate(s.date, s.isoDate, d));
-      const personalMatch = personalSchedules.filter(p => p.dayOfWeek === dayOfWeekLabel);
+      const centerMatch = filteredSessions.filter((s) => isSameDate(s.date, s.isoDate, d));
+      const personalMatch = personalSchedules.filter((p) => p.dayOfWeek === dayOfWeekLabel);
 
       cells.push({
         empty: false,
@@ -373,17 +444,25 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
     return cells;
   }, [currentTime, filteredSessions, personalSchedules]);
 
+  const weekRangeLabel = useMemo(() => {
+    const range = `${weekDays[0].dateStr} — ${weekDays[6].dateStr}`;
+    if (weekOffset === 0) return `Tuần này (${range})`;
+    if (weekOffset === 1) return `Tuần sau (${range})`;
+    if (weekOffset === -1) return `Tuần trước (${range})`;
+    return `Tuần (${range})`;
+  }, [weekDays, weekOffset]);
+
   return (
-    <div className="w-full space-y-4 max-w-6xl mx-auto font-sans text-left">
+    <div className="w-full space-y-4 max-w-7xl mx-auto font-sans antialiased text-left">
       <AnimatePresence>
         {successToast && (
           <motion.div
             initial={{ opacity: 0, y: -16 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -16 }}
-            className="fixed top-5 right-5 z-[500] bg-emerald-600 text-white px-5 py-3 rounded-xl shadow-lg flex items-center gap-2.5 font-bold text-xs sm:text-sm border border-emerald-500"
+            className="fixed top-5 right-5 z-[500] bg-emerald-600 text-white px-4 py-2.5 rounded-xl flex items-center gap-2 font-semibold text-xs sm:text-sm border border-emerald-700"
           >
-            <CheckCircle2 className="w-5 h-5 text-white shrink-0" />
+            <CheckCircle2 className="w-4 h-4 text-white shrink-0" />
             <span>{successToast}</span>
           </motion.div>
         )}
@@ -391,19 +470,24 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
 
       {/* 1. BANNER LIVE */}
       {activeLiveBannerSession && (
-        <div className="p-4 rounded-2xl bg-blue-600 text-white shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 border border-blue-500">
+        <div className="p-4 rounded-xl bg-[#1D4ED8] text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 border border-blue-700">
           <div className="flex items-center gap-3 min-w-0">
             <span className="relative flex h-3 w-3 shrink-0">
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
               <span className="relative inline-flex rounded-full h-3 w-3 bg-rose-500"></span>
             </span>
             <div className="min-w-0 text-left">
-              <p className="text-[11px] font-black uppercase tracking-wider text-blue-100 flex items-center gap-1.5">
-                <span>LỊCH HỌC TRỰC TUYẾN LIVE</span>
-                <span className="px-1.5 py-0.2 rounded-md bg-rose-600 text-white text-[9px] font-bold">ĐANG DIỄN RA</span>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-blue-100 flex items-center gap-1.5">
+                <span>LỊCH HỌC ĐANG DIỄN RA</span>
+                <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-bold">
+                  LIVE
+                </span>
               </p>
-              <p className="text-xs sm:text-sm font-extrabold text-white truncate">
-                {(activeLiveBannerSession.subject || activeLiveBannerSession.title) + " (" + activeLiveBannerSession.timeSlot + ")"}
+              <p className="text-xs sm:text-sm font-bold text-white truncate">
+                {(activeLiveBannerSession.subject || activeLiveBannerSession.title) +
+                  " (" +
+                  activeLiveBannerSession.timeSlot +
+                  ")"}
                 <span className="text-blue-200 text-xs font-medium ml-2">
                   {"• " + (activeLiveBannerSession.room || "Zoom / Google Meet")}
                 </span>
@@ -414,14 +498,14 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
           <div className="flex items-center gap-2 shrink-0">
             {isAttended(activeLiveBannerSession) ? (
               <div className="flex items-center gap-2">
-                <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-500/20 text-emerald-100 text-xs font-bold border border-emerald-400/40">
+                <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-100 text-xs font-semibold border border-emerald-400/40">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300" /> Đã điểm danh
                 </span>
                 {activeLiveBannerSession.meetingUrl && (
                   <button
                     type="button"
                     onClick={() => handleRejoin(activeLiveBannerSession)}
-                    className="relative z-20 px-4 py-2 bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer"
+                    className="relative z-20 px-3.5 py-1.5 bg-emerald-500 hover:bg-emerald-600 text-white font-semibold text-xs rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
                   >
                     <Video className="w-3.5 h-3.5" />
                     <span>Vào lại lớp học</span>
@@ -432,7 +516,7 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
               <button
                 type="button"
                 onClick={() => handleCheckIn(activeLiveBannerSession)}
-                className="relative z-20 px-4 py-2 bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs rounded-xl shadow-sm transition flex items-center gap-1.5 cursor-pointer"
+                className="relative z-20 px-3.5 py-1.5 bg-emerald-500 hover:bg-emerald-600 text-white font-semibold text-xs rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
               >
                 <Video className="w-3.5 h-3.5" />
                 <span>Vào phòng học & Điểm danh</span>
@@ -443,17 +527,17 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
       )}
 
       {/* 2. THANH TIÊU ĐỀ LỊCH HỌC */}
-      <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="bg-white rounded-xl p-4 border border-slate-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
-          <div className="p-2 rounded-xl bg-blue-50 text-[#1D4ED8]">
-            <CalendarDays className="w-5 h-5" />
+          <div className="p-2 rounded-lg bg-blue-50 text-[#1D4ED8] border border-blue-200/70">
+            <CalendarDays className="w-4 h-4" />
           </div>
           <div>
             <h3 className="text-sm sm:text-base font-bold text-slate-900 leading-snug">
               Thời khóa biểu & Lịch học TCT
             </h3>
-            <p className="text-xs text-slate-500 font-medium">
-              Đồng bộ đa chiều lịch học trực tuyến & lớp học tại trung tâm
+            <p className="text-xs text-slate-500">
+              Đồng bộ lịch học Tuần này & Tuần sau theo từng phân hệ
             </p>
           </div>
         </div>
@@ -463,33 +547,35 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
             <button
               type="button"
               onClick={() => setIsAddPersonalModalOpen(true)}
-              className="relative z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold text-xs border border-slate-200 transition cursor-pointer"
+              className="relative z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F8FAFC] hover:bg-slate-100 text-slate-700 font-semibold text-xs border border-slate-200/90 transition-colors cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5 text-[#1D4ED8]" />
-              <span>+ Thêm môn cá nhân</span>
+              <span>Thêm môn cá nhân</span>
             </button>
           )}
 
-          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200">
+          <div className="flex items-center gap-1 bg-[#F8FAFC] p-1 rounded-lg border border-slate-200/90">
             <button
               type="button"
               onClick={() => setViewType("week")}
-              className={"relative z-20 flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer " + (
-                viewType === "week"
-                  ? "bg-white text-[#1D4ED8] shadow-xs"
-                  : "text-slate-600 hover:text-slate-900"
-              )}
+              className={
+                "relative z-20 flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer " +
+                (viewType === "week"
+                  ? "bg-[#1D4ED8] text-white"
+                  : "text-slate-600 hover:text-slate-900 hover:bg-white")
+              }
             >
               <CalendarIcon className="w-3.5 h-3.5" /> Lịch tuần
             </button>
             <button
               type="button"
               onClick={() => setViewType("month")}
-              className={"relative z-20 flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer " + (
-                viewType === "month"
-                  ? "bg-white text-[#1D4ED8] shadow-xs"
-                  : "text-slate-600 hover:text-slate-900"
-              )}
+              className={
+                "relative z-20 flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer " +
+                (viewType === "month"
+                  ? "bg-[#1D4ED8] text-white"
+                  : "text-slate-600 hover:text-slate-900 hover:bg-white")
+              }
             >
               <CalendarDays className="w-3.5 h-3.5" /> Lịch tháng
             </button>
@@ -500,32 +586,53 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
       {/* 3. LƯỚI LỊCH TUẦN */}
       {viewType === "week" && (
         <div className="space-y-3">
-          <div className="flex items-center justify-between px-1">
-            <div className="flex items-center gap-1.5">
+          {/* THANH ĐIỀU HƯỚNG TUẦN NÀY / TUẦN SAU */}
+          <div className="bg-white rounded-xl px-3.5 py-2.5 border border-slate-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="inline-flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => setWeekOffset(prev => prev - 1)}
-                className="relative z-20 p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 transition cursor-pointer"
+                onClick={() => setWeekOffset((prev) => prev - 1)}
+                className="relative z-20 p-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200/90 hover:bg-slate-100 text-slate-700 transition-colors cursor-pointer"
+                title="Tuần trước"
               >
-                <ChevronLeft className="w-3.5 h-3.5" />
+                <ChevronLeft className="w-4 h-4" />
               </button>
               <button
                 type="button"
                 onClick={() => setWeekOffset(0)}
-                className="relative z-20 px-3 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-700 transition cursor-pointer"
+                className={
+                  "relative z-20 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer " +
+                  (weekOffset === 0
+                    ? "bg-[#1D4ED8] text-white border-[#1D4ED8]"
+                    : "bg-white text-slate-700 border-slate-200/90 hover:bg-[#F8FAFC]")
+                }
               >
-                Tuần hiện tại
+                Tuần này
               </button>
               <button
                 type="button"
-                onClick={() => setWeekOffset(prev => prev + 1)}
-                className="relative z-20 p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 transition cursor-pointer"
+                onClick={() => setWeekOffset(1)}
+                className={
+                  "relative z-20 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer " +
+                  (weekOffset === 1
+                    ? "bg-[#1D4ED8] text-white border-[#1D4ED8]"
+                    : "bg-white text-slate-700 border-slate-200/90 hover:bg-[#F8FAFC]")
+                }
               >
-                <ChevronRight className="w-3.5 h-3.5" />
+                Tuần sau
+              </button>
+              <button
+                type="button"
+                onClick={() => setWeekOffset((prev) => prev + 1)}
+                className="relative z-20 p-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200/90 hover:bg-slate-100 text-slate-700 transition-colors cursor-pointer"
+                title="Tuần tiếp theo"
+              >
+                <ChevronRight className="w-4 h-4" />
               </button>
             </div>
-            <span className="text-xs font-bold text-slate-500">
-              {weekDays[0].dateStr + " — " + weekDays[6].dateStr}
+
+            <span className="text-xs font-semibold text-slate-700 tabular-nums">
+              {weekRangeLabel}
             </span>
           </div>
 
@@ -533,19 +640,24 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
             {weekDays.map((day: any, idx: number) => (
               <div
                 key={idx}
-                className={"p-3 rounded-2xl border transition-all flex flex-col min-h-[220px] " + (
-                  day.isToday
-                    ? "bg-blue-50/50 border-blue-300 shadow-xs ring-1 ring-blue-300"
-                    : "bg-white border-slate-200 hover:border-slate-300"
-                )}
+                className={
+                  "p-3 rounded-xl border transition-colors flex flex-col min-h-[220px] " +
+                  (day.isToday
+                    ? "bg-blue-50/40 border-[#1D4ED8]/60"
+                    : "bg-white border-slate-200/90")
+                }
               >
-                <div className="pb-2 mb-2 border-b border-slate-100 flex items-center justify-between">
+                <div className="pb-2 mb-2.5 border-b border-slate-100 flex items-center justify-between">
                   <div>
-                    <span className="text-xs font-bold text-slate-800 uppercase block">{day.label}</span>
-                    <span className="text-[11px] font-semibold text-slate-400">{day.dateStr}</span>
+                    <span className="text-xs font-bold text-slate-800 uppercase block">
+                      {day.label}
+                    </span>
+                    <span className="text-[11px] font-medium text-slate-500 tabular-nums">
+                      {day.dateStr}
+                    </span>
                   </div>
                   {day.isToday && (
-                    <span className="px-1.5 py-0.5 rounded-md bg-[#1D4ED8] text-white text-[9px] font-black uppercase">
+                    <span className="px-1.5 py-0.5 rounded bg-[#1D4ED8] text-white text-[9px] font-bold uppercase">
                       Hôm nay
                     </span>
                   )}
@@ -560,42 +672,61 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
                       const isAll = tMode === "all";
                       const isOnline = tMode === "online";
                       const status = getSessionStatus(sess, day.fullDate);
-                      const isPast = status === "past";
                       const isLive = status === "live";
+
+                      const rawUrl = String(sess.meetingUrl || "").trim();
+                      const isLessonLink = rawUrl.startsWith("lesson://");
+                      const lessonId = isLessonLink ? rawUrl.replace("lesson://", "").trim() : "";
+                      const isExternalWebLink = /^https?:\/\//i.test(rawUrl);
 
                       return (
                         <div
                           key={sess.id || sIdx}
-                          className={"p-2.5 rounded-xl border transition-all space-y-1.5 text-left relative " + (
-                            isPersonal
-                              ? "bg-purple-50/50 border-purple-200"
-                              : "bg-white border-slate-200 shadow-xs"
-                          )}
+                          className={
+                            "p-2.5 rounded-lg border space-y-1.5 text-left relative " +
+                            (isPersonal
+                              ? "bg-[#F8FAFC] border-slate-200/90"
+                              : "bg-white border-slate-200/90")
+                          }
                         >
+                          {/* GIỜ HỌC + BADGE PHÂN HỆ */}
                           <div className="flex items-center justify-between gap-1">
-                            <span className="px-1.5 py-0.5 rounded bg-blue-50 text-[#1D4ED8] font-bold text-[9px] uppercase border border-blue-200">
-                              {sess.shiftName || "Ca"}
+                            <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#1D4ED8] tabular-nums">
+                              <Clock className="w-2.5 h-2.5 shrink-0" />
+                              <span>{sess.timeSlot || "Chưa rõ giờ"}</span>
                             </span>
+
                             <div className="flex items-center gap-1">
-                              {/* SỬA CHUẨN XÁC: Hiển thị đúng nhãn Cả 2 / Online / Offline */}
                               <span
-                                className={"px-1.5 py-0.5 rounded font-bold text-[8px] uppercase " + (
-                                  isPersonal
-                                    ? "bg-purple-100 text-purple-700"
+                                className={
+                                  "px-1.5 py-0.5 rounded font-semibold text-[9px] border whitespace-nowrap " +
+                                  (isPersonal
+                                    ? "bg-slate-100 text-slate-600 border-slate-200"
                                     : isAll
-                                    ? "bg-blue-100 text-[#1D4ED8] border border-blue-200"
-                                    : isOnline
-                                    ? "bg-indigo-100 text-indigo-700"
-                                    : "bg-emerald-100 text-emerald-700"
-                                )}
+                                      ? "bg-slate-100 text-slate-700 border-slate-200"
+                                      : isOnline
+                                        ? "bg-blue-50 text-[#1D4ED8] border-blue-200"
+                                        : "bg-[#F8FAFC] text-slate-700 border-slate-200")
+                                }
                               >
-                                {isPersonal ? "Cá nhân" : isAll ? "Cả 2" : isOnline ? "Online" : "Offline"}
+                                {isPersonal
+                                  ? "Cá nhân"
+                                  : isAll
+                                    ? "Cả lớp"
+                                    : isOnline
+                                      ? "Online"
+                                      : "Offline"}
                               </span>
 
                               {isPersonal && (
                                 <button
                                   type="button"
-                                  onClick={() => handleDeletePersonalSchedule(sess.id, sess.subject || sess.title)}
+                                  onClick={() =>
+                                    handleDeletePersonalSchedule(
+                                      sess.id,
+                                      sess.subject || sess.title
+                                    )
+                                  }
                                   className="relative z-20 text-slate-400 hover:text-rose-600 transition p-0.5 cursor-pointer"
                                   title="Xóa môn"
                                 >
@@ -605,51 +736,69 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
                             </div>
                           </div>
 
-                          <p className="text-xs font-bold text-slate-800 line-clamp-2 leading-snug">
+                          {/* TÊN BUỔI HỌC */}
+                          <p className="text-xs font-bold text-slate-900 line-clamp-2 leading-snug">
                             {sess.subject || sess.title}
                           </p>
 
-                          <div className="text-[10px] text-slate-500 font-medium space-y-0.5">
-                            <div className="flex items-center gap-1">
-                              <Clock className="w-2.5 h-2.5 text-slate-400 shrink-0" />
-                              <span>{sess.timeSlot}</span>
-                            </div>
-                            <div className="flex items-center gap-1 truncate">
-                              {sess.meetingUrl ? (
-                                <>
-                                  <Video className="w-2.5 h-2.5 text-indigo-500 shrink-0" />
-                                  <span>{sess.room || "Zoom / Meet"}</span>
-                                </>
+                          {/* PHÒNG / BÀI HỌC */}
+                          {sess.room && (
+                            <div className="flex items-center gap-1 text-[10px] text-slate-500 truncate">
+                              {isLessonLink ? (
+                                <BookOpen className="w-2.5 h-2.5 text-[#1D4ED8] shrink-0" />
+                              ) : isExternalWebLink ? (
+                                <Video className="w-2.5 h-2.5 text-[#1D4ED8] shrink-0" />
                               ) : (
-                                <>
-                                  <MapPin className="w-2.5 h-2.5 text-emerald-500 shrink-0" />
-                                  <span>{sess.room || "P.201 TCT"}</span>
-                                </>
+                                <MapPin className="w-2.5 h-2.5 text-slate-400 shrink-0" />
                               )}
+                              <span className="truncate">{sess.room}</span>
                             </div>
-                          </div>
+                          )}
 
+                          {/* TƯƠNG TÁC MỞ BÀI HỌC / LINK NGOÀI / ĐIỂM DANH */}
                           {!isAdmin && !isPersonal && (
-                            <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between text-[10px]">
-                              {isAtt ? (
-                                <span className="text-emerald-600 font-bold flex items-center gap-1">
-                                  <CheckCircle2 className="w-3.5 h-3.5" /> Đã điểm danh
-                                </span>
-                              ) : isPast ? (
-                                <span className="w-full text-center py-1 bg-slate-100 text-slate-400 rounded-md font-semibold border border-slate-200 select-none cursor-not-allowed">
-                                  Đã kết thúc
+                            <div className="pt-1.5 border-t border-slate-100 space-y-1">
+                              {isLessonLink && lessonId ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenLinkedLesson(lessonId)}
+                                  className="relative z-20 w-full py-1.5 px-2 bg-[#1D4ED8] hover:bg-blue-800 text-white font-semibold text-[11px] rounded-md transition-colors text-center cursor-pointer"
+                                >
+                                  Vào học bài này →
+                                </button>
+                              ) : isExternalWebLink ? (
+                                isLive && !isAtt ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCheckIn(sess)}
+                                    className="relative z-20 w-full py-1.5 px-2 bg-[#1D4ED8] hover:bg-blue-800 text-white font-semibold text-[11px] rounded-md transition-colors text-center cursor-pointer"
+                                  >
+                                    Vào học & Điểm danh
+                                  </button>
+                                ) : (
+                                  <a
+                                    href={rawUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="relative z-20 w-full py-1.5 px-2 bg-[#F8FAFC] hover:bg-blue-50 text-[#1D4ED8] border border-blue-200 font-semibold text-[11px] rounded-md transition-colors flex items-center justify-center gap-1"
+                                  >
+                                    <span>Mở liên kết →</span>
+                                    <ExternalLink className="w-2.5 h-2.5" />
+                                  </a>
+                                )
+                              ) : isAtt ? (
+                                <span className="text-emerald-600 font-semibold text-[10px] flex items-center gap-1">
+                                  <CheckCircle2 className="w-3 h-3" /> Đã điểm danh
                                 </span>
                               ) : isLive ? (
                                 <button
                                   type="button"
                                   onClick={() => handleCheckIn(sess)}
-                                  className="relative z-20 w-full py-1 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-bold rounded-md transition text-center cursor-pointer shadow-xs"
+                                  className="relative z-20 w-full py-1 px-2 bg-[#1D4ED8] hover:bg-blue-800 text-white font-semibold text-[11px] rounded-md transition-colors text-center cursor-pointer"
                                 >
-                                  {sess.meetingUrl ? "Vào học ngay" : "Điểm danh"}
+                                  Điểm danh
                                 </button>
-                              ) : (
-                                <span className="text-slate-400 italic">Chưa diễn ra</span>
-                              )}
+                              ) : null}
                             </div>
                           )}
                         </div>
@@ -657,7 +806,7 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
                     })
                   ) : (
                     <div className="h-full flex items-center justify-center p-3 text-center">
-                      <span className="text-xs text-slate-300 italic">Không có ca học</span>
+                      <span className="text-[11px] text-slate-300">Không có lịch</span>
                     </div>
                   )}
                 </div>
@@ -669,16 +818,20 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
 
       {/* 4. LƯỚI LỊCH THÁNG */}
       {viewType === "month" && (
-        <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-3">
+        <div className="bg-white rounded-xl p-4 border border-slate-200/90 space-y-3">
           <div className="flex items-center justify-between pb-2 border-b border-slate-100">
             <h4 className="font-bold text-slate-800 text-xs sm:text-sm flex items-center gap-1.5">
               <CalendarDays className="w-4 h-4 text-[#1D4ED8]" />
-              <span>{"Tháng " + (currentTime.getMonth() + 1) + ", Năm " + currentTime.getFullYear()}</span>
+              <span>
+                {"Tháng " + (currentTime.getMonth() + 1) + ", Năm " + currentTime.getFullYear()}
+              </span>
             </h4>
-            <span className="text-[11px] font-bold text-slate-500">Khung đào tạo & Môn học cá nhân</span>
+            <span className="text-[11px] font-semibold text-slate-500">
+              Khung đào tạo & Môn học cá nhân
+            </span>
           </div>
 
-          <div className="grid grid-cols-7 gap-1.5 text-center text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+          <div className="grid grid-cols-7 gap-1.5 text-center text-[10px] font-semibold text-slate-500 uppercase tracking-wider">
             <span>Thứ 2</span>
             <span>Thứ 3</span>
             <span>Thứ 4</span>
@@ -691,61 +844,74 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
           <div className="grid grid-cols-7 gap-1.5">
             {monthDays.map((cell: any) => {
               if (cell.empty) {
-                return <div key={cell.key} className="h-16 rounded-xl bg-slate-50/40 border border-transparent" />;
+                return (
+                  <div
+                    key={cell.key}
+                    className="h-16 rounded-lg bg-[#F8FAFC] border border-transparent"
+                  />
+                );
               }
 
               return (
                 <div
                   key={cell.key}
-                  className={"min-h-[75px] p-2 rounded-xl border transition-all flex flex-col justify-between " + (
-                    cell.isToday
-                      ? "bg-blue-50/70 border-blue-400 shadow-2xs ring-1 ring-blue-500/20"
+                  className={
+                    "min-h-[75px] p-2 rounded-lg border transition-colors flex flex-col justify-between " +
+                    (cell.isToday
+                      ? "bg-blue-50/50 border-[#1D4ED8]/60"
                       : cell.sessions && cell.sessions.length > 0
-                      ? "bg-slate-50/50 border-slate-200 hover:border-[#1D4ED8]/40"
-                      : "bg-white border-slate-100"
-                  )}
+                        ? "bg-[#F8FAFC] border-slate-200/90"
+                        : "bg-white border-slate-100")
+                  }
                 >
                   <div className="flex items-center justify-between">
-                    <span className={"text-[11px] font-bold " + (cell.isToday ? "text-[#1D4ED8] font-black" : "text-slate-700")}>
+                    <span
+                      className={
+                        "text-[11px] font-bold " +
+                        (cell.isToday ? "text-[#1D4ED8]" : "text-slate-700")
+                      }
+                    >
                       {cell.day}
                     </span>
-                    {cell.isToday && <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse" />}
+                    {cell.isToday && <span className="w-1.5 h-1.5 rounded-full bg-[#1D4ED8]" />}
                   </div>
 
                   <div className="space-y-1 my-1">
                     {(cell.sessions || []).slice(0, 2).map((s: any, sIdx: number) => {
                       const isPersonal = Boolean(s.isPersonal);
                       const tMode = (s.target_mode || s.audience || "all").toLowerCase();
-                      const isAll = tMode === "all";
                       const isOnline = tMode === "online";
                       return (
                         <div
                           key={s.id || sIdx}
-                          title={(s.shiftName || "Ca") + ": " + (s.subject || s.title) + " (" + s.timeSlot + ")"}
-                          className={"px-1 py-0.5 rounded text-[8px] font-bold truncate " + (
-                            isPersonal
-                              ? "bg-purple-100 text-purple-800 border border-purple-200"
-                              : isAll
-                              ? "bg-blue-100 text-[#1D4ED8] border border-blue-200"
+                          title={
+                            (s.timeSlot || s.shiftName || "Ca") +
+                            ": " +
+                            (s.subject || s.title)
+                          }
+                          className={
+                            "px-1.5 py-0.5 rounded text-[9px] font-semibold truncate border " +
+                            (isPersonal
+                              ? "bg-slate-100 text-slate-700 border-slate-200"
                               : isOnline
-                              ? "bg-indigo-100 text-indigo-800 border border-indigo-200"
-                              : "bg-emerald-100 text-emerald-800 border border-emerald-200"
-                          )}
+                                ? "bg-blue-50 text-[#1D4ED8] border-blue-200"
+                                : "bg-white text-slate-800 border-slate-200")
+                          }
                         >
-                          {(s.shiftName || "Ca") + ": " + (s.subject || s.title)}
+                          {s.subject || s.title}
                         </div>
                       );
                     })}
                     {(cell.sessions || []).length > 2 && (
-                      <span className="text-[8px] font-bold text-slate-400 block text-right">
-                        {"+" + ((cell.sessions || []).length - 2) + " môn"}
+                      <span className="text-[9px] font-semibold text-slate-400 block text-right">
+                        {"+" + ((cell.sessions || []).length - 2) + " buổi"}
                       </span>
                     )}
                   </div>
 
-                  <div className="text-[8px] text-slate-400 text-right">
-                    {((cell as any).sessions && (cell as any).sessions.length > 0) ? (
-                      <span>{(cell as any).sessions.length} môn</span>
+                  <div className="text-[9px] text-slate-400 text-right">
+                    {cell.sessions && cell.sessions.length > 0 ? (
+                      <span>{cell.sessions.length} buổi</span>
                     ) : (
                       "-"
                     )}
@@ -757,31 +923,41 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
         </div>
       )}
 
-      {/* 5. KHUNG GIỜ 7 CA HỌC CHUẨN */}
-      <div className="bg-slate-50 rounded-2xl p-3.5 border border-slate-200 shadow-2xs space-y-2">
-        <h5 className="text-[11px] font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-          <Clock className="w-3.5 h-3.5 text-[#1D4ED8]" />
-          <span>7 Khung giờ ca học chuẩn xác định trước tại TCT</span>
-        </h5>
-        <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-1.5">
-          {STANDARD_SHIFTS.map(sh => (
-            <div key={sh.id} className="p-1.5 rounded-lg bg-white border border-slate-200 text-center space-y-0.5">
-              <span className="text-[10px] font-black text-[#1D4ED8] block uppercase">{sh.name}</span>
-              <span className="text-[10px] font-bold text-slate-600 block">{sh.timeSlot}</span>
+      {/* 5. KHUNG GIỜ 7 CA HỌC CHUẨN (THU GỌN BẰNG <details>) */}
+      <details className="bg-white rounded-xl border border-slate-200/90 group">
+        <summary className="px-4 py-2.5 list-none cursor-pointer flex items-center justify-between text-xs font-semibold text-slate-600 hover:text-slate-900 select-none">
+          <span className="inline-flex items-center gap-2">
+            <Clock className="w-3.5 h-3.5 text-[#1D4ED8]" />
+            <span>Xem 7 khung giờ ca học chuẩn tại TCT</span>
+          </span>
+          <ChevronDown className="w-4 h-4 text-slate-400 transition-transform group-open:rotate-180" />
+        </summary>
+        <div className="px-4 pb-3.5 pt-1 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2">
+          {STANDARD_SHIFTS.map((sh) => (
+            <div
+              key={sh.id}
+              className="p-2 rounded-lg bg-[#F8FAFC] border border-slate-200/90 text-center space-y-0.5"
+            >
+              <span className="text-[10px] font-bold text-[#1D4ED8] block uppercase">
+                {sh.name}
+              </span>
+              <span className="text-[11px] font-semibold text-slate-700 block tabular-nums">
+                {sh.timeSlot}
+              </span>
             </div>
           ))}
         </div>
-      </div>
+      </details>
 
       {/* MODAL THÊM MÔN HỌC CÁ NHÂN */}
       {isAddPersonalModalOpen && (
-        <div className="fixed inset-0 z-[1000] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm overflow-y-auto">
+        <div className="fixed inset-0 z-[1000] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs overflow-y-auto">
           <form
             onSubmit={handleAddPersonalSchedule}
-            className="bg-white rounded-3xl w-full max-w-lg p-6 sm:p-8 shadow-2xl animate-in zoom-in-95 duration-200 space-y-5 my-auto text-left border border-slate-100"
+            className="bg-white rounded-xl w-full max-w-lg p-6 space-y-4 my-auto text-left border border-slate-200/90"
           >
             <div className="flex justify-between items-center pb-3 border-b border-slate-100">
-              <h4 className="font-black text-slate-900 text-sm flex items-center gap-2">
+              <h4 className="font-bold text-slate-900 text-sm flex items-center gap-2">
                 <CalendarIcon className="w-4 h-4 text-[#1D4ED8]" /> Thêm môn học cá nhân
               </h4>
               <button
@@ -794,47 +970,61 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">Tên môn học / Chuyên đề *</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Tên môn học / Chuyên đề *
+              </label>
               <input
                 required
                 type="text"
                 value={personalForm.subject}
-                onChange={e => setPersonalForm({ ...personalForm, subject: e.target.value })}
+                onChange={(e) => setPersonalForm({ ...personalForm, subject: e.target.value })}
                 placeholder="VD: Hóa học 12, Tiếng Anh, Luyện TSA..."
-                className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-xs font-semibold focus:border-[#1D4ED8] outline-none"
+                className="w-full px-3 py-2 border border-slate-200/90 bg-[#F8FAFC] focus:bg-white rounded-lg text-xs font-medium focus:border-[#1D4ED8] outline-none"
               />
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Thứ trong tuần *</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Thứ trong tuần *
+                </label>
                 <select
                   value={personalForm.dayOfWeek}
-                  onChange={e => setPersonalForm({ ...personalForm, dayOfWeek: e.target.value })}
-                  className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-xs font-semibold focus:border-[#1D4ED8] outline-none bg-white cursor-pointer"
+                  onChange={(e) =>
+                    setPersonalForm({ ...personalForm, dayOfWeek: e.target.value })
+                  }
+                  className="w-full px-3 py-2 border border-slate-200/90 bg-[#F8FAFC] focus:bg-white rounded-lg text-xs font-medium focus:border-[#1D4ED8] outline-none cursor-pointer"
                 >
-                  {["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "Chủ Nhật"].map(dow => (
-                    <option key={dow} value={dow}>{dow}</option>
-                  ))}
+                  {["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "Chủ Nhật"].map(
+                    (dow) => (
+                      <option key={dow} value={dow}>
+                        {dow}
+                      </option>
+                    )
+                  )}
                 </select>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Ca học chuẩn *</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Ca học chuẩn *
+                </label>
                 <select
                   value={personalForm.shiftId}
-                  onChange={e => {
-                    const sh = STANDARD_SHIFTS.find(s => s.id === e.target.value);
+                  onChange={(e) => {
+                    const sh = STANDARD_SHIFTS.find((s) => s.id === e.target.value);
                     setPersonalForm({
                       ...personalForm,
                       shiftId: e.target.value,
                       timeSlot: sh?.timeSlot || "08:00 - 09:30"
                     });
                   }}
-                  className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-xs font-semibold focus:border-[#1D4ED8] outline-none bg-white cursor-pointer"
+                  className="w-full px-3 py-2 border border-slate-200/90 bg-[#F8FAFC] focus:bg-white rounded-lg text-xs font-medium focus:border-[#1D4ED8] outline-none cursor-pointer"
                 >
-                  {STANDARD_SHIFTS.map(sh => (
-                    <option key={sh.id} value={sh.id}>{sh.name + " (" + sh.timeSlot + ")"}</option>
+                  {STANDARD_SHIFTS.map((sh) => (
+                    <option key={sh.id} value={sh.id}>
+                      {sh.name + " (" + sh.timeSlot + ")"}
+                    </option>
                   ))}
                 </select>
               </div>
@@ -842,11 +1032,15 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Hình thức học</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Hình thức học
+                </label>
                 <select
                   value={personalForm.mode}
-                  onChange={e => setPersonalForm({ ...personalForm, mode: e.target.value as any })}
-                  className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-xs font-semibold focus:border-[#1D4ED8] outline-none bg-white cursor-pointer"
+                  onChange={(e) =>
+                    setPersonalForm({ ...personalForm, mode: e.target.value as any })
+                  }
+                  className="w-full px-3 py-2 border border-slate-200/90 bg-[#F8FAFC] focus:bg-white rounded-lg text-xs font-medium focus:border-[#1D4ED8] outline-none cursor-pointer"
                 >
                   <option value="offline">Trực tiếp (Offline)</option>
                   <option value="online">Trực tuyến (Online)</option>
@@ -855,13 +1049,15 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Phòng học / Link</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Phòng học / Link
+                </label>
                 <input
                   type="text"
                   value={personalForm.room}
-                  onChange={e => setPersonalForm({ ...personalForm, room: e.target.value })}
+                  onChange={(e) => setPersonalForm({ ...personalForm, room: e.target.value })}
                   placeholder="VD: P.201, Zoom..."
-                  className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-xs font-semibold focus:border-[#1D4ED8] outline-none"
+                  className="w-full px-3 py-2 border border-slate-200/90 bg-[#F8FAFC] focus:bg-white rounded-lg text-xs font-medium focus:border-[#1D4ED8] outline-none"
                 />
               </div>
             </div>
@@ -870,13 +1066,13 @@ export default function ScheduleView({ profile, mode, isAdmin = false }: Schedul
               <button
                 type="button"
                 onClick={() => setIsAddPersonalModalOpen(false)}
-                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition cursor-pointer"
+                className="px-4 py-2 bg-[#F8FAFC] hover:bg-slate-100 text-slate-700 border border-slate-200/90 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
               >
                 Hủy
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white rounded-xl text-xs font-bold shadow-sm transition cursor-pointer"
+                className="px-4 py-2 bg-[#1D4ED8] hover:bg-blue-800 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer"
               >
                 Lưu môn học
               </button>
