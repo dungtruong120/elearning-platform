@@ -8,11 +8,7 @@ import {
   Loader2,
   RefreshCw,
   Cloud,
-  X,
-  Menu,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Camera
+  X
 } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
 import { AdminTab } from "@/types/admin";
@@ -3246,51 +3242,11 @@ function AdminDashboardContent() {
       </AnimatePresence>
 
       <main className="flex-1 flex flex-col min-w-0 w-full min-h-screen lg:h-screen overflow-hidden">
-        <div className="h-12 bg-white border-b border-slate-200/90 px-3 sm:px-5 flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setIsMobileSidebarOpen(true)}
-              className="lg:hidden px-2.5 py-1.5 rounded-lg bg-[#F8FAFC] hover:bg-slate-100 text-slate-800 border border-slate-200/90 cursor-pointer flex items-center gap-1.5 text-xs font-semibold"
-            >
-              <Menu className="w-4 h-4 text-[#1D4ED8]" />
-              <span>Menu</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setIsDesktopSidebarCollapsed((prev) => !prev)}
-              className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#F8FAFC] hover:bg-slate-100 text-slate-700 border border-slate-200/90 text-xs font-semibold cursor-pointer"
-            >
-              {isDesktopSidebarCollapsed ? (
-                <>
-                  <PanelLeftOpen className="w-4 h-4 text-[#1D4ED8]" />
-                  <span>Mở Menu</span>
-                </>
-              ) : (
-                <>
-                  <PanelLeftClose className="w-4 h-4 text-slate-500" />
-                  <span>Thu gọn Menu</span>
-                </>
-              )}
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab("paper-exams");
-              setIsBulkOmrScannerOpen(true);
-            }}
-            className="px-3 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-blue-800 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition shrink-0"
-          >
-            <Camera className="w-3.5 h-3.5" />
-            <span>Camera Chấm OMR</span>
-          </button>
-        </div>
-
         <AdminHeader
           activeTab={activeTab as any}
+          isDesktopSidebarCollapsed={isDesktopSidebarCollapsed}
+          onToggleDesktopSidebar={() => setIsDesktopSidebarCollapsed((prev) => !prev)}
+          onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
           onSyncData={async () => {
             await loadStorageData(true);
             showToast("Đã đồng bộ dữ liệu tối ưu từ Server!", "success");
