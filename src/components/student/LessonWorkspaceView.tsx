@@ -26,6 +26,7 @@ import {
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { Profile, ExamAttempt } from "@/types";
+import { SeasonalHeaderAccent } from "@/components/common/SeasonalTheme";
 import {
   openPrintableDynamicAnswerSheet,
   formatStudentAutoSBD,
