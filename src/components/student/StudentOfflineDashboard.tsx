@@ -811,68 +811,115 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
 
   const todayVietnameseLabel = useMemo(() => formatVietnameseTodayLabel(new Date()), []);
 
-  const ensurePracticeExamQuestionsLoaded = useCallback(async (examObj: any): Promise<any> => {
-    if (!examObj || !examObj.id) return examObj;
-    const hasLoaded =
-      (Array.isArray(examObj.data) && examObj.data.length > 0) ||
-      (Array.isArray(examObj.sections) && examObj.sections.length > 0);
-    if (hasLoaded) return examObj;
+  const ensurePracticeExamQuestionsLoaded = useCallback(
+    async (examObj: any, forceRefreshMeta: boolean = false): Promise<any> => {
+      if (!examObj || !examObj.id) return examObj;
+      const hasLoaded =
+        (Array.isArray(examObj.data) && examObj.data.length > 0) ||
+        (Array.isArray(examObj.sections) && examObj.sections.length > 0);
+      if (hasLoaded && !forceRefreshMeta) return examObj;
 
-    // Kiểm tra cache đề thi theo quizId trong localStorage trước khi gọi Supabase
-    if (typeof window !== "undefined") {
-      try {
-        const cachedRaw = localStorage.getItem(`tct_exam_cache_${examObj.id}`);
-        if (cachedRaw) {
-          const parsed = JSON.parse(cachedRaw);
-          if (
-            parsed &&
-            ((Array.isArray(parsed.data) && parsed.data.length > 0) ||
-              (Array.isArray(parsed.sections) && parsed.sections.length > 0))
-          ) {
-            const enriched = {
-              ...examObj,
-              ...parsed,
-              data: parsed.data || parsed.sections || [],
-              sections: parsed.sections || parsed.data || []
-            };
-            setPracticeExams((prev) =>
-              prev.map((item) => (String(item?.id) === String(examObj.id) ? enriched : item))
-            );
-            return enriched;
+      // Kiểm tra cache đề thi theo quizId trong localStorage trước khi gọi Supabase
+      if (!forceRefreshMeta && typeof window !== "undefined") {
+        try {
+          const cachedRaw = localStorage.getItem(`tct_exam_cache_${examObj.id}`);
+          if (cachedRaw) {
+            const parsed = JSON.parse(cachedRaw);
+            if (
+              parsed &&
+              ((Array.isArray(parsed.data) && parsed.data.length > 0) ||
+                (Array.isArray(parsed.sections) && parsed.sections.length > 0))
+            ) {
+              const enriched = {
+                ...examObj,
+                ...parsed,
+                attachments: parsed.attachments ?? examObj.attachments,
+                solutionVideoUrl: parsed.solutionVideoUrl ?? examObj.solutionVideoUrl ?? "",
+                data: parsed.data || parsed.sections || [],
+                sections: parsed.sections || parsed.data || []
+              };
+              setPracticeExams((prev) =>
+                prev.map((item) => (String(item?.id) === String(examObj.id) ? enriched : item))
+              );
+              return enriched;
+            }
           }
-        }
-      } catch {}
-    }
-
-    try {
-      const { data: row } = await supabase
-        .from("practice_exams")
-        .select("id, title, category, duration_minutes, data, driveUrl")
-        .eq("id", examObj.id)
-        .maybeSingle();
-
-      if (row) {
-        const enriched = {
-          ...examObj,
-          ...row,
-          data: row.data || examObj.data || [],
-          sections: row.data || examObj.sections || []
-        };
-        if (typeof window !== "undefined") {
-          try {
-            localStorage.setItem(`tct_exam_cache_${examObj.id}`, JSON.stringify(enriched));
-          } catch {}
-        }
-        setPracticeExams((prev) =>
-          prev.map((item) => (String(item?.id) === String(examObj.id) ? enriched : item))
-        );
-        return enriched;
+        } catch {}
       }
-    } catch (err) {
-      console.warn("Không thể tải chi tiết đề thi:", err);
-    }
-    return examObj;
-  }, []);
+
+      try {
+        let row: any = null;
+        const { data: fullRow, error: fullErr } = await supabase
+          .from("practice_exams")
+          .select(
+            "id, title, category, duration_minutes, data, driveUrl, attachments, solutionVideoUrl"
+          )
+          .eq("id", examObj.id)
+          .maybeSingle();
+
+        if (!fullErr && fullRow) {
+          row = fullRow;
+        } else {
+          const { data: fallbackRow } = await supabase
+            .from("practice_exams")
+            .select("id, title, category, duration_minutes, data, driveUrl, solutionVideoUrl")
+            .eq("id", examObj.id)
+            .maybeSingle();
+          row = fallbackRow;
+        }
+
+        if (row) {
+          const enriched = {
+            ...examObj,
+            ...row,
+            attachments: row.attachments ?? examObj.attachments,
+            solutionVideoUrl: row.solutionVideoUrl ?? examObj.solutionVideoUrl ?? "",
+            data: row.data || examObj.data || [],
+            sections: row.data || examObj.sections || []
+          };
+          if (typeof window !== "undefined") {
+            try {
+              localStorage.setItem(`tct_exam_cache_${examObj.id}`, JSON.stringify(enriched));
+            } catch {}
+          }
+          setPracticeExams((prev) =>
+            prev.map((item) => (String(item?.id) === String(examObj.id) ? enriched : item))
+          );
+          return enriched;
+        }
+      } catch (err) {
+        console.warn("Không thể tải chi tiết đề thi:", err);
+      }
+      return examObj;
+    },
+    []
+  );
+
+  const handleOpenPracticeWorkspace = useCallback(
+    async (examObj: any) => {
+      if (!examObj) return;
+      setWorkspacePracticeExam(examObj);
+
+      const hasVideoUrl = Boolean(
+        String(
+          examObj?.solutionVideoUrl ||
+            examObj?.solution_video_url ||
+            examObj?.videoUrl ||
+            examObj?.video_url ||
+            ""
+        ).trim()
+      );
+      if (!hasVideoUrl) {
+        const enriched = await ensurePracticeExamQuestionsLoaded(examObj, true);
+        if (enriched) {
+          setWorkspacePracticeExam((prev: any) =>
+            prev && String(prev.id) === String(examObj.id) ? { ...prev, ...enriched } : prev
+          );
+        }
+      }
+    },
+    [ensurePracticeExamQuestionsLoaded]
+  );
 
   /**
    * TẢI DỮ LIỆU DASHBOARD VỚI LỚP ĐỆM 30 GIÂY + ĐỐI SOÁT `updated_at` CỦA `curriculum_data`
@@ -1202,7 +1249,7 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
         const { data: examsWithMeta, error: metaErr } = await supabase
           .from("practice_exams")
           .select(
-            "id, title, category, exam_format, hsa_parts_count, duration_minutes, created_at, target_mode, allowViewFile, driveUrl"
+            "id, title, category, exam_format, hsa_parts_count, duration_minutes, created_at, target_mode, allowViewFile, driveUrl, attachments, solutionVideoUrl"
           )
           .order("created_at", { ascending: false });
 
@@ -1212,7 +1259,7 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
           const { data: examsFallback } = await supabase
             .from("practice_exams")
             .select(
-              "id, title, category, duration_minutes, created_at, target_mode, allowViewFile, driveUrl"
+              "id, title, category, duration_minutes, created_at, target_mode, allowViewFile, driveUrl, solutionVideoUrl"
             )
             .order("created_at", { ascending: false });
           dbExams = examsFallback;
@@ -1229,7 +1276,9 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
             created_at: ex.created_at,
             target_mode: ex.target_mode,
             allowViewFile: ex.allowViewFile,
-            driveUrl: ex.driveUrl
+            driveUrl: ex.driveUrl,
+            attachments: ex.attachments,
+            solutionVideoUrl: ex.solutionVideoUrl
           }));
           latestExamsForCache = slimForCache;
 
@@ -1243,6 +1292,8 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
               return {
                 ...cached,
                 ...ex,
+                attachments: ex.attachments ?? cached?.attachments,
+                solutionVideoUrl: ex.solutionVideoUrl ?? cached?.solutionVideoUrl ?? "",
                 data: ex.data || cached?.data,
                 sections: ex.data || ex.sections || cached?.sections
               };
@@ -3315,7 +3366,7 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
                                     <div className="pt-3 border-t border-slate-100 flex items-center gap-2">
                                       <button
                                         type="button"
-                                        onClick={() => setWorkspacePracticeExam(exam)}
+                                        onClick={() => handleOpenPracticeWorkspace(exam)}
                                         className="px-3 py-2 bg-white hover:bg-[#F8FAFC] text-slate-700 rounded-lg border border-slate-200/90 text-xs font-semibold transition cursor-pointer shrink-0"
                                       >
                                         Tài liệu &amp; Chữa đề
