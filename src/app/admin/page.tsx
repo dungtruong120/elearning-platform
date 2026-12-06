@@ -2817,23 +2817,35 @@ function AdminDashboardContent() {
 
   const handleSaveAzotaExam = async (examData: any) => {
     if (uploadMode === "practice") {
-      const examId = editingExamData ? editingExamData.id : "prac-" + Date.now();
-      const title = examData.title || "Đề luyện thi mới";
-      const category = examData.category || "Tự do";
+      const examId = String(editingExamData?.id || examData?.id || "prac-" + Date.now()).trim();
+      const isEditingExisting = Boolean(
+        editingExamData?.id ||
+          (examData?.id &&
+            (practiceExams || []).some((ex: any) => String(ex?.id) === String(examData.id)))
+      );
+      const matchedExistingExam =
+        editingExamData ||
+        (practiceExams || []).find((ex: any) => String(ex?.id) === examId) ||
+        null;
+
+      const title = examData.title || matchedExistingExam?.title || "Đề luyện thi mới";
+      const category = examData.category || matchedExistingExam?.category || "Tự do";
       const duration = Number(examData.duration_minutes) || 45;
-      const targetMode = examData.target_mode || (editingExamData?.target_mode ?? "all");
-      const allowRetake = editingExamData ? editingExamData.allowRetake ?? true : true;
-      const allowViewFile = editingExamData ? editingExamData.allowViewFile ?? true : true;
-      const driveUrl = examData.driveUrl || (editingExamData?.driveUrl ?? "");
-      const preservedAttachments = parseExamAttachments(examData.attachments ? examData : editingExamData);
+      const targetMode = examData.target_mode || (matchedExistingExam?.target_mode ?? "all");
+      const allowRetake = matchedExistingExam ? matchedExistingExam.allowRetake ?? true : true;
+      const allowViewFile = matchedExistingExam ? matchedExistingExam.allowViewFile ?? true : true;
+      const driveUrl = examData.driveUrl || (matchedExistingExam?.driveUrl ?? "");
+      const preservedAttachments = parseExamAttachments(
+        examData.attachments ? examData : matchedExistingExam
+      );
       const solutionVideoUrl =
-        examData.solutionVideoUrl || (editingExamData?.solutionVideoUrl ?? "");
+        examData.solutionVideoUrl || (matchedExistingExam?.solutionVideoUrl ?? "");
       const rawSections = examData.sections || examData.data || [];
       const incomingMediaMap =
         examData.mediaMap ||
         examData.media_map ||
-        editingExamData?.media_map ||
-        editingExamData?.mediaMap ||
+        matchedExistingExam?.media_map ||
+        matchedExistingExam?.mediaMap ||
         {};
 
       const resolvedExamFormat: "hsa" | "thpt" =
@@ -2905,7 +2917,11 @@ function AdminDashboardContent() {
           sections: sanitizedSections,
           media_map: cleanedMediaMap,
           mediaMap: cleanedMediaMap,
-          created_at: editingExamData?.created_at || nowIso,
+          created_at:
+            matchedExistingExam?.created_at ||
+            examData?.created_at ||
+            examData?.createdAt ||
+            nowIso,
           updated_at: nowIso
         };
 
@@ -2969,13 +2985,36 @@ function AdminDashboardContent() {
           if (res.ok) saved = true;
         }
 
-        const updatedList = editingExamData
-          ? (practiceExams || []).map((ex: any) => (ex.id === examId ? payloadExam : ex))
-          : [payloadExam, ...(practiceExams || [])];
+        // Phát hiện và dọn sạch các bản ghi mồ côi trùng tiêu đề chuẩn hóa nhưng khác examId
+        const normalizedTargetTitle = normalizeText(title);
+        const orphanDuplicates = (practiceExams || []).filter(
+          (ex: any) =>
+            ex?.id &&
+            String(ex.id) !== examId &&
+            normalizedTargetTitle &&
+            normalizeText(ex.title) === normalizedTargetTitle
+        );
+
+        if (orphanDuplicates.length > 0 && supabase) {
+          await Promise.allSettled(
+            orphanDuplicates.map((dup: any) =>
+              supabase.from("practice_exams").delete().eq("id", String(dup.id))
+            )
+          );
+        }
+
+        const orphanDupIds = new Set(orphanDuplicates.map((d: any) => String(d.id)));
+        const cleanedBaseList = (practiceExams || []).filter(
+          (ex: any) => !orphanDupIds.has(String(ex?.id))
+        );
+
+        const updatedList = isEditingExisting
+          ? cleanedBaseList.map((ex: any) => (String(ex?.id) === examId ? payloadExam : ex))
+          : [payloadExam, ...cleanedBaseList];
         setPracticeExams(updatedList);
         safeSavePracticeExamsToStorage(updatedList);
 
-        if (editingExamData) {
+        if (isEditingExisting) {
           handleRecalculateExamScores(examId, sanitizedSections);
         }
 
