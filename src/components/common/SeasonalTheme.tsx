@@ -6,8 +6,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
  * ============================================================================
  * CẤU HÌNH TRUNG TÂM CHỦ ĐỀ THEO MÙA (SWITCH 1 DÒNG DUY NHẤT)
  * Đổi giá trị `ACTIVE_SEASON` sang:
- *  - "christmas"   : Giáng sinh (Hộp quà bí ẩn mỗi ngày, đèn nháy + chuông/kẹo gậy,
- *                    đoàn 3 tuần lộc, tuyết đa tầng, cây thông + người tuyết chân Sidebar)
+ *  - "christmas"   : Giáng sinh (Đoàn xe Ông già Noel & 3 tuần lộc Flat Vector sắc nét,
+ *                    trang trí Sidebar, đèn nháy, tuyết đa tầng, hộp quà bí ẩn mỗi ngày)
  *  - "tet"         : Tết Nguyên Đán
  *  - "exam_season" : Mùa thi THPT / HSA
  *  - "none"        : Tắt hoàn toàn toàn bộ hiệu ứng & huy hiệu mùa
@@ -194,21 +194,21 @@ const SEASONAL_KEYFRAMES_CSS = `
 
 @keyframes tctSleighGlide {
   0% {
-    transform: translate3d(-310px, 0, 0);
+    transform: translate3d(-340px, 0, 0);
     opacity: 0;
   }
-  6% {
-    opacity: 0.9;
+  5% {
+    opacity: 0.96;
   }
   50% {
     transform: translate3d(50vw, 4px, 0);
-    opacity: 0.9;
+    opacity: 0.96;
   }
-  94% {
-    opacity: 0.9;
+  95% {
+    opacity: 0.96;
   }
   100% {
-    transform: translate3d(calc(100vw + 310px), -2px, 0);
+    transform: translate3d(calc(100vw + 340px), -2px, 0);
     opacity: 0;
   }
 }
@@ -442,15 +442,14 @@ export function SeasonalHeaderAccent() {
           <path
             d="M10 2.5L14 8H11.8L15.2 12.8H12.4L16 16.8H4L7.6 12.8H4.8L8.2 8H6L10 2.5Z"
             fill="#15803D"
-            fillOpacity="0.16"
-            stroke="#15803D"
-            strokeWidth="1.25"
+            stroke="#166534"
+            strokeWidth="1"
             strokeLinejoin="round"
           />
           <path d="M10 16.8V18.8" stroke="#92400E" strokeWidth="1.5" strokeLinecap="round" />
-          <circle cx="10" cy="2.3" r="1.15" fill="#F59E0B" />
-          <circle cx="8.6" cy="11.2" r="0.9" fill="#DC2626" />
-          <circle cx="11.6" cy="14.2" r="0.9" fill="#1D4ED8" />
+          <circle cx="10" cy="2.3" r="1.2" fill="#F59E0B" />
+          <circle cx="8.6" cy="11.2" r="0.95" fill="#EF4444" />
+          <circle cx="11.6" cy="14.2" r="0.95" fill="#FDE047" />
         </svg>
         <svg viewBox="0 0 18 18" fill="none" aria-hidden="true" className="w-[16px] h-[16px]">
           <rect
@@ -460,15 +459,14 @@ export function SeasonalHeaderAccent() {
             height="8"
             rx="1.5"
             fill="#DC2626"
-            fillOpacity="0.12"
-            stroke="#DC2626"
-            strokeWidth="1.2"
+            stroke="#991B1B"
+            strokeWidth="0.9"
           />
-          <path d="M2.5 7.5H15.5" stroke="#DC2626" strokeWidth="1.2" strokeLinecap="round" />
-          <path d="M9 5.5V15.5" stroke="#1D4ED8" strokeWidth="1.2" />
+          <path d="M2.5 7.5H15.5" stroke="#991B1B" strokeWidth="1.1" strokeLinecap="round" />
+          <path d="M9 5.5V15.5" stroke="#FDE047" strokeWidth="1.4" />
           <path
             d="M9 5.5C7.6 3.5 5.4 4.2 6.2 5.7C6.8 6.8 8.3 6.5 9 5.5ZM9 5.5C10.4 3.5 12.6 4.2 11.8 5.7C11.2 6.8 9.7 6.5 9 5.5Z"
-            stroke="#1D4ED8"
+            stroke="#F59E0B"
             strokeWidth="1.1"
             strokeLinejoin="round"
           />
@@ -610,35 +608,29 @@ export function SeasonalGreetingBanner() {
             aria-hidden="true"
             className="w-11 h-6 shrink-0 select-none"
           >
-            {/* Cây thông Noel mini */}
+            {/* Cây thông Noel tô mảng */}
+            <rect x="10.8" y="20.5" width="2.4" height="3.5" rx="0.5" fill="#92400E" />
             <path
               d="M12 2.5L17 9.5H14.2L18.4 15.5H15L19.5 21H4.5L9 15.5H5.6L9.8 9.5H7L12 2.5Z"
               fill="#15803D"
-              fillOpacity="0.18"
-              stroke="#15803D"
-              strokeWidth="1.2"
+              stroke="#166534"
+              strokeWidth="0.9"
               strokeLinejoin="round"
             />
-            <path d="M12 21V24" stroke="#92400E" strokeWidth="1.5" strokeLinecap="round" />
-            <circle cx="12" cy="2.2" r="1.2" fill="#F59E0B" />
-            <circle cx="10.2" cy="13.5" r="0.9" fill="#DC2626" />
-            <circle cx="13.8" cy="17.5" r="0.9" fill="#1D4ED8" />
+            <circle cx="12" cy="2.2" r="1.35" fill="#F59E0B" />
+            <circle cx="10.2" cy="13.5" r="0.95" fill="#EF4444" />
+            <circle cx="13.8" cy="17.5" r="0.95" fill="#FDE047" />
 
             {/* Người tuyết mini đứng cạnh */}
-            <circle cx="31.5" cy="18.2" r="5" fill="#F8FAFC" stroke="#94A3B8" strokeWidth="1.1" />
-            <circle cx="31.5" cy="10.6" r="3.4" fill="#FFFFFF" stroke="#94A3B8" strokeWidth="1.1" />
-            {/* Mũ len xanh */}
-            <path
-              d="M28.6 8.2C29.2 5.8 33.8 5.8 34.4 8.2H28.6Z"
-              fill="#1D4ED8"
-            />
+            <circle cx="31.5" cy="18.2" r="5" fill="#F8FAFC" stroke="#94A3B8" strokeWidth="1" />
+            <circle cx="31.5" cy="10.6" r="3.4" fill="#FFFFFF" stroke="#94A3B8" strokeWidth="1" />
+            <path d="M28.6 8.2C29.2 5.8 33.8 5.8 34.4 8.2H28.6Z" fill="#DC2626" />
             <circle cx="31.5" cy="5.5" r="1" fill="#FFFFFF" stroke="#94A3B8" strokeWidth="0.6" />
-            {/* Mắt & Mũi cà rốt & Khăn choàng đỏ */}
             <circle cx="30.4" cy="10.2" r="0.55" fill="#1E293B" />
             <circle cx="32.6" cy="10.2" r="0.55" fill="#1E293B" />
             <path d="M31.5 11.1L33.8 11.5" stroke="#F97316" strokeWidth="1.1" strokeLinecap="round" />
-            <path d="M28.8 13.6H34.2" stroke="#DC2626" strokeWidth="1.5" strokeLinecap="round" />
-            <path d="M33.2 13.6L34.4 16.2" stroke="#DC2626" strokeWidth="1.2" strokeLinecap="round" />
+            <path d="M28.8 13.6H34.2" stroke="#1D4ED8" strokeWidth="1.5" strokeLinecap="round" />
+            <path d="M33.2 13.6L34.4 16.2" stroke="#1D4ED8" strokeWidth="1.2" strokeLinecap="round" />
           </svg>
         )}
 
@@ -670,7 +662,6 @@ export function SeasonalGreetingBanner() {
                 : "bg-blue-50/70 hover:bg-blue-50 border-blue-200/90 text-[#1D4ED8]"
             }`}
           >
-            {/* Pháo hoa tuyết bung quanh hộp quà khi vừa mở */}
             {showGiftBurst && (
               <span
                 aria-hidden="true"
@@ -703,7 +694,6 @@ export function SeasonalGreetingBanner() {
               </span>
             )}
 
-            {/* Vector SVG Hộp quà Giáng sinh (w-7 h-7) */}
             <svg
               viewBox="0 0 28 28"
               fill="none"
@@ -718,24 +708,21 @@ export function SeasonalGreetingBanner() {
                   : undefined
               }
             >
-              {/* Thân hộp quà */}
               <rect
                 x="5"
                 y="12"
                 width="18"
                 height="12"
                 rx="2"
-                fill={giftOpened ? "#F1F5F9" : "#FEE2E2"}
-                stroke={giftOpened ? "#94A3B8" : "#DC2626"}
-                strokeWidth="1.3"
+                fill={giftOpened ? "#F1F5F9" : "#DC2626"}
+                stroke={giftOpened ? "#94A3B8" : "#991B1B"}
+                strokeWidth="1.1"
               />
-              {/* Ruy băng đứng */}
               <path
                 d="M14 12V24"
-                stroke={giftOpened ? "#64748B" : "#1D4ED8"}
-                strokeWidth="2"
+                stroke={giftOpened ? "#64748B" : "#FDE047"}
+                strokeWidth="2.4"
               />
-              {/* Nắp hộp (nghiêng mở nếu đã bấm) */}
               <g
                 transform={giftOpened ? "translate(2, -4) rotate(-14 14 10)" : undefined}
               >
@@ -745,14 +732,14 @@ export function SeasonalGreetingBanner() {
                   width="20.4"
                   height="4"
                   rx="1.2"
-                  fill={giftOpened ? "#E2E8F0" : "#FECACA"}
-                  stroke={giftOpened ? "#94A3B8" : "#DC2626"}
-                  strokeWidth="1.2"
+                  fill={giftOpened ? "#E2E8F0" : "#EF4444"}
+                  stroke={giftOpened ? "#94A3B8" : "#991B1B"}
+                  strokeWidth="1.1"
                 />
                 <path
                   d="M14 8.5C11.8 5.2 8.2 6.2 9.4 8.3C10.3 9.7 12.8 9.4 14 8.5ZM14 8.5C16.2 5.2 19.8 6.2 18.6 8.3C17.7 9.7 15.2 9.4 14 8.5Z"
-                  stroke={giftOpened ? "#64748B" : "#1D4ED8"}
-                  strokeWidth="1.25"
+                  stroke={giftOpened ? "#64748B" : "#F59E0B"}
+                  strokeWidth="1.4"
                   strokeLinejoin="round"
                 />
               </g>
@@ -777,7 +764,7 @@ export function SeasonalGreetingBanner() {
 }
 
 /**
- * Lớp 1: Dải đèn nháy Giáng sinh & 2 cụm Chuông vàng / Kẹo gậy treo sát mép dưới Header (top-[54px])
+ * Lớp 1: Dải đèn nháy Giáng sinh & 2 cụm Chuông vàng / Kẹo gậy sát mép dưới Header (top-[54px])
  */
 function FairyLightsStrip() {
   return (
@@ -788,7 +775,6 @@ function FairyLightsStrip() {
         aria-hidden="true"
         className="w-full h-full"
       >
-        {/* Sợi dây đèn uốn lượn mảnh */}
         <path
           d="M0 3 Q 30 10, 60 4 T 120 4 T 180 4 T 240 4 T 300 4 T 360 4 T 420 4 T 480 4 T 540 4 T 600 4 T 660 4 T 720 4 T 780 4 T 840 4 T 900 4 T 960 4 T 1020 4 T 1080 4 T 1140 4 T 1200 4"
           fill="none"
@@ -797,7 +783,6 @@ function FairyLightsStrip() {
           opacity="0.7"
         />
 
-        {/* 20 bóng đèn mini chớp sáng dịu luân phiên */}
         {FAIRY_BULBS.map((bulb) => (
           <g key={bulb.id}>
             <line
@@ -841,19 +826,16 @@ function FairyLightsStrip() {
           </g>
         ))}
 
-        {/* Cụm 1 (x = 300): Chuông vàng & Kẹo gậy (Candy Cane) treo rủ nhẹ */}
+        {/* Cụm 1: Chuông vàng & Kẹo gậy */}
         <g transform="translate(292, 5)">
           <line x1="8" y1="0" x2="8" y2="5" stroke="#94A3B8" strokeWidth="0.9" />
-          {/* Chuông vàng */}
           <path
             d="M8 5C5.5 5 4 7.2 4 10.5L2.8 13.5H13.2L12 10.5C12 7.2 10.5 5 8 5Z"
             fill="#F59E0B"
-            fillOpacity="0.85"
             stroke="#B45309"
             strokeWidth="0.8"
           />
           <circle cx="8" cy="14.5" r="1.2" fill="#B45309" />
-          {/* Kẹo gậy Candy Cane mảnh bên cạnh */}
           <path
             d="M17 17V9.5C17 7.4 19.6 7.4 19.6 9.2"
             fill="none"
@@ -870,13 +852,12 @@ function FairyLightsStrip() {
           />
         </g>
 
-        {/* Cụm 2 (x = 900): Chuông vàng & Kẹo gậy (Candy Cane) treo rủ nhẹ */}
+        {/* Cụm 2: Chuông vàng & Kẹo gậy */}
         <g transform="translate(892, 5)">
           <line x1="8" y1="0" x2="8" y2="5" stroke="#94A3B8" strokeWidth="0.9" />
           <path
             d="M8 5C5.5 5 4 7.2 4 10.5L2.8 13.5H13.2L12 10.5C12 7.2 10.5 5 8 5Z"
             fill="#F59E0B"
-            fillOpacity="0.85"
             stroke="#B45309"
             strokeWidth="0.8"
           />
@@ -902,295 +883,425 @@ function FairyLightsStrip() {
 }
 
 /**
- * Lớp 2: Vector SVG đoàn 3 chú Tuần lộc kéo xe Ông già Noel vẫy tay + dải sao tuyết lấp lánh
+ * Lớp 2: Đoàn xe Ông già Noel & 3 Tuần lộc phong cách Flat Vector tô mảng đặc sắc nét
+ * (height: 44px, viewBox="0 0 320 72", lướt mượt ở top-[16px])
  */
-function ReindeerSleighSvg() {
-  return (
-    <svg
-      viewBox="0 0 304 44"
-      fill="none"
-      aria-hidden="true"
-      className="h-[34px] w-auto select-none"
-    >
-      {/* Dải sao tuyết lấp lánh bay theo đuôi xe */}
-      <g>
-        <path
-          d="M8 23L9.2 25.4L11.8 25.8L9.9 27.5L10.4 30L8 28.7L5.6 30L6.1 27.5L4.2 25.8L6.8 25.4L8 23Z"
-          fill="#F59E0B"
-          style={{
-            transformOrigin: "8px 26.5px",
-            animation: "tctTwinkle 1.8s ease-in-out infinite"
-          }}
-        />
-        <path
-          d="M19 14L19.9 15.8L21.9 16.1L20.4 17.4L20.8 19.3L19 18.3L17.2 19.3L17.6 17.4L16.1 16.1L18.1 15.8L19 14Z"
-          fill="#7DD3FC"
-          style={{
-            transformOrigin: "19px 16.6px",
-            animation: "tctTwinkle 2.1s ease-in-out 0.4s infinite"
-          }}
-        />
-        <path
-          d="M24 29L24.8 30.5L26.4 30.8L25.2 31.8L25.5 33.4L24 32.6L22.5 33.4L22.8 31.8L21.6 30.8L23.2 30.5L24 29Z"
-          fill="#FBBF24"
-          style={{
-            transformOrigin: "24px 31.2px",
-            animation: "tctTwinkle 1.6s ease-in-out 0.8s infinite"
-          }}
-        />
-      </g>
-
-      {/* Dây cương mảnh nối 3 chú tuần lộc với xe trượt */}
+function RichReindeerSleighSvg() {
+  const renderReindeer = (
+    tx: number,
+    ty: number,
+    bodyColor: string,
+    bellyColor: string,
+    scarfColor: string,
+    isRudolph: boolean
+  ) => (
+    <g transform={`translate(${tx}, ${ty})`}>
+      {/* Chân sau & chân trước phi nước đại */}
       <path
-        d="M98 25C116 28 132 26 146 23M152 23C168 24 182 23 198 21M204 21C222 22 236 21 254 19"
-        stroke="#94A3B8"
-        strokeWidth="0.95"
-        strokeDasharray="2 2"
+        d="M13 30L4 40"
+        stroke="#78350F"
+        strokeWidth="2.8"
+        strokeLinecap="round"
+      />
+      <path
+        d="M18 31L13 42"
+        stroke={bodyColor}
+        strokeWidth="2.8"
+        strokeLinecap="round"
+      />
+      <path
+        d="M31 28L38 39"
+        stroke="#78350F"
+        strokeWidth="2.8"
+        strokeLinecap="round"
+      />
+      <path
+        d="M34 26L44 33"
+        stroke={bodyColor}
+        strokeWidth="2.8"
+        strokeLinecap="round"
+      />
+      {/* Móng guốc đậm */}
+      <circle cx="4" cy="40" r="1.4" fill="#451A03" />
+      <circle cx="13" cy="42" r="1.4" fill="#451A03" />
+      <circle cx="38" cy="39" r="1.4" fill="#451A03" />
+      <circle cx="44" cy="33" r="1.4" fill="#451A03" />
+
+      {/* Đuôi trắng nhỏ */}
+      <path d="M9 24C5 22 4 24 6 26.5Z" fill="#FEF3C7" />
+
+      {/* Thân & cổ tuần lộc tô mảng nâu ấm */}
+      <path
+        d="M9 25C10 21 16 20 26 20L33 11C35 8.5 38 8 41 9.2L46 11.5C46.5 13.5 44.8 15.5 42 15.6L38 15.5L35 26C33 30.5 26 32 16 32C11 32 8.2 29 9 25Z"
+        fill={bodyColor}
+      />
+      {/* Mảng bụng sáng */}
+      <path
+        d="M14 29.5C19 30.8 26 30.5 31 27.5C27 28 20 28 14 29.5Z"
+        fill={bellyColor}
       />
 
-      {/* Xe trượt tuyết & Ông già Noel vẫy tay */}
-      <g transform="translate(26, 0)">
+      {/* Tai tuần lộc */}
+      <ellipse cx="35.5" cy="9.8" rx="2.5" ry="1.3" transform="rotate(-24 35.5 9.8)" fill={bodyColor} />
+
+      {/* Cặp sừng nhiều nhánh màu vàng nâu (#D97706) */}
+      <path
+        d="M37.5 9.2L38.5 2M38.2 5.2L42 3.2M37.8 6.8L35 4.2M36 9.5L34.2 3.2M35 6L32 4.5"
+        stroke="#D97706"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+
+      {/* Khăn quàng cổ đỏ / xanh lá */}
+      <path
+        d="M30.5 16.2L37.5 19L35.8 22.2L29.2 19.2Z"
+        fill={scarfColor}
+      />
+      <path
+        d="M29.8 18.8L25 22.5"
+        stroke={scarfColor}
+        strokeWidth="2.4"
+        strokeLinecap="round"
+      />
+
+      {/* Mắt đen */}
+      <circle cx="40.5" cy="11.6" r="1" fill="#1E293B" />
+
+      {/* Mũi tuần lộc (Rudolph mũi đỏ phát sáng) */}
+      {isRudolph ? (
+        <>
+          <circle cx="46.2" cy="12.6" r="4.2" fill="#EF4444" opacity="0.28" />
+          <circle cx="46.2" cy="12.6" r="2.1" fill="#DC2626" />
+          <circle cx="45.6" cy="12" r="0.6" fill="#FCA5A5" />
+        </>
+      ) : (
+        <circle cx="45.8" cy="12.6" r="1.4" fill="#451A03" />
+      )}
+    </g>
+  );
+
+  return (
+    <svg
+      viewBox="0 0 320 72"
+      fill="none"
+      aria-hidden="true"
+      className="h-[44px] w-auto select-none drop-shadow-[0_1px_2px_rgba(15,23,42,0.12)]"
+    >
+      {/* Dải bụi sao vàng lấp lánh bay theo sau càng xe */}
+      <g>
         <path
-          d="M12 36H64C69 36 73 33.5 74 29.5"
-          stroke="#1D4ED8"
+          d="M11 40L12.6 43.3L16.2 43.8L13.6 46.2L14.2 49.8L11 48L7.8 49.8L8.4 46.2L5.8 43.8L9.4 43.3L11 40Z"
+          fill="#F59E0B"
+          style={{
+            transformOrigin: "11px 45px",
+            animation: "tctTwinkle 1.6s ease-in-out infinite"
+          }}
+        />
+        <path
+          d="M24 28L25.2 30.4L27.8 30.8L25.9 32.6L26.3 35.2L24 33.9L21.7 35.2L22.1 32.6L20.2 30.8L22.8 30.4L24 28Z"
+          fill="#FBBF24"
+          style={{
+            transformOrigin: "24px 31.6px",
+            animation: "tctTwinkle 2s ease-in-out 0.35s infinite"
+          }}
+        />
+        <path
+          d="M28 50L29 52L31.2 52.3L29.6 53.8L30 56L28 54.9L26 56L26.4 53.8L24.8 52.3L27 52L28 50Z"
+          fill="#FDE047"
+          style={{
+            transformOrigin: "28px 53px",
+            animation: "tctTwinkle 1.8s ease-in-out 0.7s infinite"
+          }}
+        />
+        <circle cx="17" cy="54" r="1.5" fill="#F59E0B" opacity="0.7" />
+        <circle cx="6" cy="34" r="1.3" fill="#FBBF24" opacity="0.65" />
+      </g>
+
+      {/* Dây cương vàng kim nối liền xe với 3 chú tuần lộc */}
+      <path
+        d="M107 40C124 44 139 42 157 38M161 38C180 40 198 38 214 36M218 36C236 38 254 36 271 34"
+        stroke="#F59E0B"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+
+      {/* XE TRƯỢT TUYẾT, TÚI QUÀ & ÔNG GIÀ NOEL (TÔ MẢNG ĐẶC) */}
+      <g transform="translate(32, 6)">
+        {/* Càng trượt cong màu vàng sáng */}
+        <path
+          d="M6 55H72C79 55 85 50.5 87 44C87.8 41.5 85 40 83.2 42"
+          stroke="#F59E0B"
+          strokeWidth="3"
+          strokeLinecap="round"
+        />
+        <path
+          d="M20 55V46M58 55V46"
+          stroke="#D97706"
+          strokeWidth="2.6"
+          strokeLinecap="round"
+        />
+
+        {/* Túi quà màu xanh ngọc (#059669) chất đầy phía sau xe */}
+        <path
+          d="M14 36C11 24 17 15 27 15C37 15 43 24 40 36H14Z"
+          fill="#059669"
+        />
+        <path
+          d="M21 15L18 11H35L32 15"
+          fill="#047857"
+        />
+        <rect x="20.5" y="13.8" width="12.5" height="2.4" rx="1.2" fill="#F59E0B" />
+        {/* Hộp quà thắt nơ vàng thò ra từ túi */}
+        <rect x="12" y="19" width="11" height="10" rx="1.5" fill="#2563EB" />
+        <path d="M17.5 19V29M12 24H23" stroke="#FDE047" strokeWidth="1.8" />
+        <rect x="29" y="17" width="10" height="9" rx="1.5" fill="#F59E0B" />
+        <path d="M34 17V26M29 21.5H39" stroke="#DC2626" strokeWidth="1.6" />
+
+        {/* ÔNG GIÀ NOEL */}
+        <g transform="translate(39, 4)">
+          {/* Thân áo đỏ tươi (#DC2626) */}
+          <path
+            d="M4 32C4 22 9 18 16 18C23 18 28 22 28 32H4Z"
+            fill="#DC2626"
+          />
+          {/* Viền lông trắng dọc giữa áo & đai lưng đen khóa vàng */}
+          <rect x="14.2" y="19" width="3.6" height="12" fill="#FFFFFF" />
+          <rect x="5" y="27" width="22" height="3.2" fill="#1E293B" />
+          <rect x="13.5" y="26.4" width="5" height="4.4" rx="0.8" fill="#F59E0B" />
+
+          {/* Cánh tay giơ lên vẫy chào */}
+          <path
+            d="M24 22L33 12"
+            stroke="#DC2626"
+            strokeWidth="4.6"
+            strokeLinecap="round"
+          />
+          <circle cx="31.5" cy="13.8" r="2.3" fill="#FFFFFF" />
+          <circle cx="34.2" cy="10.8" r="2.2" fill="#1E293B" />
+
+          {/* Khuôn mặt hồng hào */}
+          <circle cx="16" cy="12.5" r="5.5" fill="#FED7AA" />
+          <circle cx="14.2" cy="11.6" r="0.9" fill="#0F172A" />
+          <circle cx="18.2" cy="11.6" r="0.9" fill="#0F172A" />
+          <circle cx="13.2" cy="13.2" r="1.1" fill="#FB7185" opacity="0.6" />
+          <circle cx="19.2" cy="13.2" r="1.1" fill="#FB7185" opacity="0.6" />
+
+          {/* Chòm râu trắng bồng bềnh (#FFFFFF) */}
+          <path
+            d="M10.2 13.5C9.5 18 12.2 22.5 16.2 22.5C20.2 22.5 22.8 18 22 13.5C20.4 15.2 18.4 15.8 16.2 15.5C14 15.8 11.8 15.2 10.2 13.5Z"
+            fill="#FFFFFF"
+          />
+          {/* Mũ đỏ chóp trắng */}
+          <path
+            d="M10.5 9.2C11.5 3.5 17 2 22.5 4.2C23.5 4.7 24.5 5.8 24.8 7.2C21.8 6.8 19.5 7.6 18.6 9.4H10.5Z"
+            fill="#DC2626"
+          />
+          <rect x="9.5" y="7.8" width="13" height="3" rx="1.5" fill="#FFFFFF" />
+          <circle cx="24.8" cy="7.2" r="2.2" fill="#FFFFFF" />
+        </g>
+
+        {/* Thân xe trượt tuyết màu đỏ đậm viền vàng kim (#F59E0B) */}
+        <path
+          d="M8 29C8 41 14 48 27 48H65C74 48 79 42 80 34H53C46 34 42 38 33 38C22 38 15 33 8 29Z"
+          fill="#B91C1C"
+          stroke="#F59E0B"
+          strokeWidth="2.2"
+          strokeLinejoin="round"
+        />
+        {/* Đường họa tiết vàng kim dọc hông xe */}
+        <path
+          d="M16 40C24 43 44 43 70 40"
+          stroke="#FDE047"
           strokeWidth="1.6"
           strokeLinecap="round"
         />
-        <path d="M22 36V31M52 36V31" stroke="#1D4ED8" strokeWidth="1.3" strokeLinecap="round" />
-        <path
-          d="M16 20C16 27 20 31 28 31H56C63 31 67 27 68 22H44C39 22 36 25 30 25C23 25 20 22 16 20Z"
-          fill="#DC2626"
-          fillOpacity="0.16"
-          stroke="#DC2626"
-          strokeWidth="1.4"
-          strokeLinejoin="round"
-        />
-        {/* Túi quà đầy ắp phía sau */}
-        <path
-          d="M20 23C18 17.5 21.5 12 27 12C32.5 12 36 17 34 23"
-          fill="#15803D"
-          fillOpacity="0.18"
-          stroke="#15803D"
-          strokeWidth="1.2"
-        />
-        <rect x="23" y="9.5" width="5" height="4.5" rx="0.8" fill="#F59E0B" fillOpacity="0.7" />
-        {/* Ông già Noel đội mũ đỏ & vẫy tay */}
-        <circle cx="48" cy="14" r="3.4" fill="#FFFFFF" stroke="#64748B" strokeWidth="1.1" />
-        <path
-          d="M44.5 12.2C45.5 8.8 49.5 8 52.5 9.8"
-          stroke="#DC2626"
-          strokeWidth="1.65"
-          strokeLinecap="round"
-        />
-        <circle cx="53.2" cy="10.2" r="1.2" fill="#FFFFFF" stroke="#94A3B8" strokeWidth="0.8" />
-        <path
-          d="M43 22C43.5 18 46 17 49 17C52 17 54 18.5 54.5 22"
-          fill="#DC2626"
-          fillOpacity="0.22"
-          stroke="#DC2626"
-          strokeWidth="1.2"
-        />
-        {/* Cánh tay vẫy chào */}
-        <path
-          d="M52.5 18.5L58.5 13.5"
-          stroke="#DC2626"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-        />
       </g>
 
-      {/* Tuần lộc 1 (sau) */}
-      <g transform="translate(132, 8)">
-        <path
-          d="M8 20C14 19 20 18 25 15L29 9C30 7.5 32 7.2 34 8L37 9.5C35.5 11.5 33.5 12 31.5 12L28 19C24 22 16 23 9 23Z"
-          fill="#1D4ED8"
-          fillOpacity="0.09"
-          stroke="#475569"
-          strokeWidth="1.2"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M31 7.5L32.5 3M31.8 5.2L34.5 4.2M29.8 7.8L28.5 4"
-          stroke="#64748B"
-          strokeWidth="1"
-          strokeLinecap="round"
-        />
-        <path
-          d="M12 22.5L6 28M16 22.5L13 29M24 20.5L29 27M27 19.5L34 23.5"
-          stroke="#475569"
-          strokeWidth="1.15"
-          strokeLinecap="round"
-        />
-      </g>
-
-      {/* Tuần lộc 2 (giữa) */}
-      <g transform="translate(188, 6)">
-        <path
-          d="M8 20C14 19 20 18 25 15L29 9C30 7.5 32 7.2 34 8L37 9.5C35.5 11.5 33.5 12 31.5 12L28 19C24 22 16 23 9 23Z"
-          fill="#1D4ED8"
-          fillOpacity="0.1"
-          stroke="#475569"
-          strokeWidth="1.2"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M31 7.5L32.5 3M31.8 5.2L34.5 4.2M29.8 7.8L28.5 4"
-          stroke="#64748B"
-          strokeWidth="1"
-          strokeLinecap="round"
-        />
-        <path
-          d="M12 22.5L6 28M16 22.5L13 29M24 20.5L29 27M27 19.5L34 23.5"
-          stroke="#475569"
-          strokeWidth="1.15"
-          strokeLinecap="round"
-        />
-      </g>
-
-      {/* Tuần lộc 3 (dẫn đầu — mũi đỏ Rudolph phát sáng nhẹ) */}
-      <g transform="translate(244, 4)">
-        <path
-          d="M8 20C14 19 20 18 25 15L29 9C30 7.5 32 7.2 34 8L37 9.5C35.5 11.5 33.5 12 31.5 12L28 19C24 22 16 23 9 23Z"
-          fill="#1D4ED8"
-          fillOpacity="0.12"
-          stroke="#475569"
-          strokeWidth="1.25"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M31 7.5L32.5 3M31.8 5.2L34.5 4.2M29.8 7.8L28.5 4"
-          stroke="#64748B"
-          strokeWidth="1"
-          strokeLinecap="round"
-        />
-        <path
-          d="M12 22.5L6 28M16 22.5L13 29M24 20.5L29 27M27 19.5L34 23.5"
-          stroke="#475569"
-          strokeWidth="1.2"
-          strokeLinecap="round"
-        />
-        {/* Mũi đỏ Rudolph phát sáng nhẹ */}
-        <circle cx="37.6" cy="9.6" r="3" fill="#EF4444" opacity="0.26" />
-        <circle cx="37.6" cy="9.6" r="1.5" fill="#DC2626" />
-      </g>
+      {/* ĐÀN TUẦN LỘC 3 CON TÔ MẢNG NÂU ẤM (#92400E & #B45309) */}
+      {renderReindeer(132, 18, "#92400E", "#D97706", "#DC2626", false)}
+      {renderReindeer(192, 15, "#B45309", "#F59E0B", "#059669", false)}
+      {renderReindeer(252, 12, "#92400E", "#D97706", "#DC2626", true)}
     </svg>
   );
 }
 
 /**
- * Lớp 4: Cụm cảnh quan Noel mini ở nửa phải chân Sidebar Desktop (~76px x 38px)
- * Đặt tại left-[146px] bottom-[44px] để tuyệt đối không đè lên tên học sinh hay lớp bên trái
+ * Lớp trang trí dành riêng cho cột Sidebar Desktop (w-60 h-screen):
+ * - Dải tuyết trắng gợn sóng dọc mép trên Sidebar
+ * - Cụm Chuông Giáng sinh vàng & Lá thông đỏ ở góc trên phải (top-3 right-3)
+ * - Họa tiết bông tuyết lớn chìm (opacity-[0.07]) tạo chiều sâu mùa đông
+ * - Cụm cảnh quan chân Sidebar (left-[142px] bottom-[44px], không đè chữ tên học sinh)
  */
-function SidebarMiniLandscape() {
+function SidebarChristmasDecor() {
   return (
-    <div className="hidden md:block fixed left-[146px] bottom-[44px] pointer-events-none select-none">
+    <div className="hidden md:block fixed top-0 left-0 w-60 h-screen pointer-events-none overflow-hidden select-none">
+      {/* 1. Dải tuyết trắng gợn sóng mềm mại phủ dọc mép trên cùng Sidebar */}
       <svg
-        viewBox="0 0 76 38"
-        fill="none"
+        viewBox="0 0 240 14"
+        preserveAspectRatio="none"
         aria-hidden="true"
-        className="w-[76px] h-[38px]"
+        className="absolute top-0 left-0 w-full h-3.5"
       >
-        {/* Nền tuyết trắng mềm mại */}
         <path
-          d="M2 35C12 31 25 30 39 32C52 34 64 31 74 34.5V37.5H2V35Z"
+          d="M0 0H240V6.5C226 12 212 12 198 6.5C184 2 170 12.5 156 7.5C142 3 128 12.5 114 7C100 2 86 12 72 7C58 2.5 44 12.5 30 7.5C18 3.5 9 10 0 6V0Z"
           fill="#FFFFFF"
-          fillOpacity="0.9"
+          fillOpacity="0.92"
         />
+      </svg>
 
-        {/* Cây thông Noel 3 tầng */}
-        <g>
-          <rect x="19" y="28.5" width="4" height="5" rx="0.8" fill="#92400E" />
+      {/* 2. Cụm Chuông Giáng sinh vàng & Lá thông đỏ treo ở góc trên phải Sidebar (top-3 right-3) */}
+      <div className="absolute top-3 right-3">
+        <svg viewBox="0 0 38 36" fill="none" aria-hidden="true" className="w-9 h-8">
+          {/* Lá thông / lá nhựa ruồi xanh đậm */}
           <path
-            d="M21 17.5L31 29H11L21 17.5Z"
+            d="M19 10C13 4 6 5 4 10C8 12 13 13 19 10Z"
             fill="#15803D"
             stroke="#166534"
-            strokeWidth="0.85"
-            strokeLinejoin="round"
+            strokeWidth="0.8"
           />
           <path
-            d="M21 12L29 21.5H13L21 12Z"
+            d="M19 10C25 4 32 5 34 10C30 12 25 13 19 10Z"
             fill="#16A34A"
             stroke="#166534"
-            strokeWidth="0.85"
-            strokeLinejoin="round"
+            strokeWidth="0.8"
           />
+          {/* Chuông vàng trái */}
+          <g transform="rotate(-14 14 16)">
+            <path
+              d="M14 11C10.5 11 8.5 14.5 8 19.5L6.5 23H21.5L20 19.5C19.5 14.5 17.5 11 14 11Z"
+              fill="#F59E0B"
+              stroke="#B45309"
+              strokeWidth="0.9"
+            />
+            <path d="M11 15C10.5 17.5 10.2 19.5 10 21" stroke="#FEF08A" strokeWidth="1.2" strokeLinecap="round" />
+            <circle cx="14" cy="24.2" r="1.8" fill="#D97706" />
+          </g>
+          {/* Chuông vàng phải */}
+          <g transform="rotate(14 24 16)">
+            <path
+              d="M24 11C20.5 11 18.5 14.5 18 19.5L16.5 23H31.5L30 19.5C29.5 14.5 27.5 11 24 11Z"
+              fill="#FBBF24"
+              stroke="#B45309"
+              strokeWidth="0.9"
+            />
+            <path d="M21 15C20.5 17.5 20.2 19.5 20 21" stroke="#FEF9C3" strokeWidth="1.2" strokeLinecap="round" />
+            <circle cx="24" cy="24.2" r="1.8" fill="#D97706" />
+          </g>
+          {/* Nơ đỏ & quả châu đỏ ở tâm */}
           <path
-            d="M21 7L26.5 14.8H15.5L21 7Z"
-            fill="#22C55E"
-            stroke="#166534"
-            strokeWidth="0.85"
-            strokeLinejoin="round"
+            d="M19 10C15 6.5 11.5 9.5 14 12C15.8 13.5 18 11.8 19 10ZM19 10C23 6.5 26.5 9.5 24 12C22.2 13.5 20 11.8 19 10Z"
+            fill="#DC2626"
           />
-          {/* Ngôi sao vàng lấp lánh trên đỉnh */}
-          <path
-            d="M21 2L22 4.3L24.5 4.6L22.7 6.3L23.1 8.8L21 7.6L18.9 8.8L19.3 6.3L17.5 4.6L20 4.3L21 2Z"
-            fill="#F59E0B"
-            style={{
-              transformOrigin: "21px 5.5px",
-              animation: "tctTwinkle 2.2s ease-in-out infinite"
-            }}
-          />
-          <circle cx="18.8" cy="19.5" r="1" fill="#EF4444" />
-          <circle cx="23.5" cy="24.5" r="1" fill="#FBBF24" />
-          <circle cx="17.8" cy="26" r="0.95" fill="#38BDF8" />
-        </g>
+          <circle cx="19" cy="10.2" r="2.2" fill="#EF4444" stroke="#991B1B" strokeWidth="0.6" />
+        </svg>
+      </div>
 
-        {/* Chú Người tuyết mini đội mũ len vẫy tay nhẹ */}
-        <g transform="translate(36, 13)">
-          <circle cx="8" cy="16.5" r="5" fill="#FFFFFF" stroke="#94A3B8" strokeWidth="0.9" />
-          <circle cx="8" cy="8.8" r="3.4" fill="#FFFFFF" stroke="#94A3B8" strokeWidth="0.9" />
-          {/* Mũ len đỏ trầm */}
-          <path d="M5.2 6.5C5.8 4 10.2 4 10.8 6.5H5.2Z" fill="#DC2626" />
-          <circle cx="8" cy="3.8" r="1" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="0.6" />
-          {/* Khăn quàng cổ xanh */}
-          <path d="M5.4 11.8H10.6" stroke="#1D4ED8" strokeWidth="1.5" strokeLinecap="round" />
-          {/* Mắt & mũi */}
-          <circle cx="7" cy="8.4" r="0.55" fill="#1E293B" />
-          <circle cx="9" cy="8.4" r="0.55" fill="#1E293B" />
-          <path d="M8 9.2L10.2 9.6" stroke="#F97316" strokeWidth="1" strokeLinecap="round" />
-          {/* Cánh tay phải vẫy nhẹ */}
-          <path
-            d="M12.4 14.5L16.2 11.2"
-            stroke="#92400E"
-            strokeWidth="1.1"
-            strokeLinecap="round"
-            style={{
-              transformOrigin: "12.4px 14.5px",
-              animation: "tctSnowmanWave 2.4s ease-in-out infinite"
-            }}
-          />
-          {/* Cánh tay trái */}
-          <path d="M3.6 14.8L1 13" stroke="#92400E" strokeWidth="1" strokeLinecap="round" />
-        </g>
-
-        {/* 2 hộp quà nhỏ */}
-        <g>
-          <rect
-            x="55"
-            y="26"
-            width="9.5"
-            height="8"
-            rx="1.2"
-            fill="#EF4444"
-            stroke="#B91C1C"
-            strokeWidth="0.75"
-          />
-          <path d="M59.75 26V34M55 30H64.5" stroke="#FDE047" strokeWidth="1.1" />
-        </g>
-        <g>
-          <rect
-            x="65.5"
-            y="28"
-            width="7.5"
-            height="6.2"
-            rx="1"
-            fill="#38BDF8"
-            stroke="#0284C7"
-            strokeWidth="0.75"
-          />
-          <path d="M69.25 28V34.2M65.5 31.1H73" stroke="#FFFFFF" strokeWidth="1" />
-        </g>
+      {/* 3. Họa tiết bông tuyết lớn chìm (opacity-[0.07]) ở vùng nền xanh giữa Sidebar */}
+      <svg
+        viewBox="0 0 120 120"
+        fill="none"
+        aria-hidden="true"
+        className="absolute top-[42%] -right-8 w-40 h-40 text-white opacity-[0.07]"
+      >
+        <path
+          d="M60 6V114M13.2 33L106.8 87M106.8 33L13.2 87"
+          stroke="currentColor"
+          strokeWidth="3.5"
+          strokeLinecap="round"
+        />
+        <path
+          d="M46 20L60 32L74 20M46 100L60 88L74 100M22 48L38 43L34 27M98 72L82 77L86 93M86 27L82 43L98 48M34 93L38 77L22 72"
+          stroke="currentColor"
+          strokeWidth="2.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <polygon
+          points="60,44 74,52 74,68 60,76 46,68 46,52"
+          stroke="currentColor"
+          strokeWidth="2.5"
+          fill="none"
+        />
       </svg>
+
+      {/* 4. Cảnh quan chân Sidebar (left-[142px] bottom-[44px], nằm gọn bên phải, không đè tên học sinh) */}
+      <div className="absolute left-[142px] bottom-[44px]">
+        <svg viewBox="0 0 84 42" fill="none" aria-hidden="true" className="w-[84px] h-[42px]">
+          {/* Nền tuyết trắng mềm mại */}
+          <path
+            d="M2 39C14 34 28 33 44 35C58 37 72 34 82 38V41.5H2V39Z"
+            fill="#FFFFFF"
+            fillOpacity="0.94"
+          />
+
+          {/* Cây thông Noel tô mảng xanh đậm 3 tầng phủ tuyết trắng trên tán lá */}
+          <g>
+            <rect x="20" y="31" width="4.5" height="6" rx="0.8" fill="#92400E" />
+            {/* Tầng 3 */}
+            <path d="M22.2 19L33.5 32H11L22.2 19Z" fill="#166534" />
+            <path d="M16.5 25.5C19 27.5 25.5 27.5 28 25.5L22.2 19Z" fill="#FFFFFF" fillOpacity="0.85" />
+            {/* Tầng 2 */}
+            <path d="M22.2 13L31 23.5H13.5L22.2 13Z" fill="#15803D" />
+            <path d="M17.5 18.5C19.8 20.2 24.6 20.2 27 18.5L22.2 13Z" fill="#FFFFFF" fillOpacity="0.88" />
+            {/* Tầng 1 */}
+            <path d="M22.2 7.5L28 15.8H16.5L22.2 7.5Z" fill="#16A34A" />
+            <path d="M19.2 11.8C20.8 13 23.6 13 25.2 11.8L22.2 7.5Z" fill="#FFFFFF" fillOpacity="0.92" />
+            {/* Ngôi sao vàng 5 cánh trên đỉnh */}
+            <path
+              d="M22.2 2L23.4 4.5L26.2 4.9L24.2 6.8L24.7 9.5L22.2 8.2L19.7 9.5L20.2 6.8L18.2 4.9L21 4.5L22.2 2Z"
+              fill="#F59E0B"
+              style={{
+                transformOrigin: "22.2px 6px",
+                animation: "tctTwinkle 2.2s ease-in-out infinite"
+              }}
+            />
+            {/* Quả châu trang trí */}
+            <circle cx="19" cy="22.5" r="1.15" fill="#EF4444" />
+            <circle cx="25.5" cy="27.5" r="1.15" fill="#FDE047" />
+            <circle cx="18.2" cy="29.2" r="1.05" fill="#38BDF8" />
+          </g>
+
+          {/* Người tuyết đội mũ đỏ & khăn choàng vẫy tay nhẹ */}
+          <g transform="translate(39, 14)">
+            <circle cx="8.5" cy="18" r="5.4" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="0.9" />
+            <circle cx="8.5" cy="9.6" r="3.7" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="0.9" />
+            {/* Mũ đỏ chóp trắng */}
+            <path d="M5.2 7.2C6 4.2 11 4.2 11.8 7.2H5.2Z" fill="#DC2626" />
+            <rect x="4.8" y="6.6" width="7.4" height="1.4" rx="0.7" fill="#FFFFFF" />
+            <circle cx="8.5" cy="4" r="1.1" fill="#FFFFFF" />
+            {/* Khăn choàng đỏ */}
+            <path d="M5.5 13H11.5" stroke="#DC2626" strokeWidth="1.8" strokeLinecap="round" />
+            <path d="M10.4 13L11.8 16.5" stroke="#DC2626" strokeWidth="1.4" strokeLinecap="round" />
+            {/* Mắt & mũi cà rốt */}
+            <circle cx="7.4" cy="9.1" r="0.6" fill="#0F172A" />
+            <circle cx="9.6" cy="9.1" r="0.6" fill="#0F172A" />
+            <path d="M8.5 10L11 10.5" stroke="#F97316" strokeWidth="1.15" strokeLinecap="round" />
+            {/* Cánh tay phải vẫy nhẹ */}
+            <path
+              d="M13.2 16L17.2 12.2"
+              stroke="#92400E"
+              strokeWidth="1.2"
+              strokeLinecap="round"
+              style={{
+                transformOrigin: "13.2px 16px",
+                animation: "tctSnowmanWave 2.4s ease-in-out infinite"
+              }}
+            />
+            <path d="M3.8 16.2L1 14.4" stroke="#92400E" strokeWidth="1.1" strokeLinecap="round" />
+          </g>
+
+          {/* 2 hộp quà nhiều màu sắc nét */}
+          <g>
+            <rect x="60" y="28" width="10.5" height="9" rx="1.2" fill="#EF4444" stroke="#991B1B" strokeWidth="0.75" />
+            <path d="M65.25 28V37M60 32.5H70.5" stroke="#FDE047" strokeWidth="1.3" />
+          </g>
+          <g>
+            <rect x="71.5" y="30.5" width="8.5" height="6.8" rx="1" fill="#38BDF8" stroke="#0369A1" strokeWidth="0.75" />
+            <path d="M75.75 30.5V37.3M71.5 33.9H80" stroke="#FFFFFF" strokeWidth="1.15" />
+          </g>
+        </svg>
+      </div>
     </div>
   );
 }
@@ -1198,9 +1309,8 @@ function SidebarMiniLandscape() {
 /**
  * 4. SLOT DASHBOARD OVERLAY:
  * - Lớp hiệu ứng nền (z-[45], tự động ẩn dưới Modal / Phòng học / Phòng thi z-[100])
- * - 5 lớp Noel: Đèn nháy + Chuông/Kẹo gậy, Đoàn 3 tuần lộc lướt nhẹ, Tuyết đa tầng
- *   (20 tròn + 10 bông tuyết SVG #7DD3FC), Cây thông + Người tuyết ở nửa phải chân Sidebar,
- *   và Hiệu ứng bung 5 bông tuyết 7px khi click chuột.
+ * - Trang trí Sidebar Desktop + Đèn nháy viền Header + Đoàn xe Ông già Noel & 3 tuần lộc
+ *   tô mảng sắc nét + Tuyết đa tầng + Hiệu ứng bung bông tuyết khi click chuột.
  * - Nút công tắc Bật/Tắt 1 chạm chỉ dùng chữ thuần sạch sẽ (không icon/emoji).
  */
 export function SeasonalDashboardOverlay() {
@@ -1251,13 +1361,16 @@ export function SeasonalDashboardOverlay() {
           aria-hidden="true"
           className="fixed inset-0 pointer-events-none z-[45] overflow-hidden select-none"
         >
-          {/* LỚP 1: Dải đèn nháy & Chuông/Kẹo gậy sát mép dưới Header */}
+          {/* TRANG TRÍ CỘT SIDEBAR DESKTOP (TUYẾT NÓC, CHUÔNG GÓC PHẢI, BÔNG TUYẾT CHÌM, CẢNH QUAN CHÂN SIDEBAR) */}
+          {ACTIVE_SEASON === "christmas" && <SidebarChristmasDecor />}
+
+          {/* LỚP 1: Dải đèn nháy & Chuông/Kẹo gậy sát mép dưới Header (top-[54px]) */}
           {ACTIVE_SEASON === "christmas" && <FairyLightsStrip />}
 
-          {/* LỚP 2: Đoàn 3 tuần lộc kéo xe Ông già Noel lướt dọc mép Header (26s) */}
+          {/* LỚP 2: Đoàn xe Ông già Noel & 3 tuần lộc Flat Vector sắc nét (top-[16px], 26s) */}
           {ACTIVE_SEASON === "christmas" && (
             <div
-              className="fixed top-[28px] left-0 pointer-events-none"
+              className="fixed top-[16px] left-0 pointer-events-none"
               style={{
                 animationName: "tctSleighGlide",
                 animationDuration: "26s",
@@ -1266,7 +1379,7 @@ export function SeasonalDashboardOverlay() {
                 willChange: "transform"
               }}
             >
-              <ReindeerSleighSvg />
+              <RichReindeerSleighSvg />
             </div>
           )}
 
@@ -1336,10 +1449,7 @@ export function SeasonalDashboardOverlay() {
             );
           })}
 
-          {/* LỚP 4: Cảnh quan Noel mini nửa phải chân Sidebar Desktop (không đè tên học sinh) */}
-          {ACTIVE_SEASON === "christmas" && <SidebarMiniLandscape />}
-
-          {/* LỚP 5: Hiệu ứng bung 5 bông tuyết/ngôi sao 7px khi click chuột (550ms) */}
+          {/* LỚP 4: Hiệu ứng bung 5 bông tuyết/ngôi sao 7px khi click chuột (550ms) */}
           {bursts.map((burst) => (
             <div
               key={burst.id}
