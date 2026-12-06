@@ -198,7 +198,15 @@ export default function PracticeExamWorkspace({
 
   const attachmentsList = useMemo(() => resolveExamAttachments(exam), [exam]);
   const hasCompletedAtLeastOnce = localAttempts.length > 0;
-  const videoUrl = exam.solutionVideoUrl || exam.videoUrl || "";
+  const videoUrl = String(
+    exam?.solutionVideoUrl ||
+      exam?.solution_video_url ||
+      exam?.videoUrl ||
+      exam?.video_url ||
+      exam?.youtubeUrl ||
+      exam?.youtube_url ||
+      ""
+  ).trim();
   const embedSrc = formatEmbedUrl(videoUrl);
   const canViewFile = exam.allowViewFile !== false;
   const durationMinutes = exam.duration_minutes || 90;
