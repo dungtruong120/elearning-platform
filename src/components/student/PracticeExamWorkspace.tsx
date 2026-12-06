@@ -17,6 +17,7 @@ import {
   Lock
 } from "lucide-react";
 import { Profile, ExamAttempt } from "@/types";
+import { SeasonalHeaderAccent } from "@/components/common/SeasonalTheme";
 import { formatEmbedUrl } from "@/lib/utils";
 import { PaperScanModal } from "@/components/student/paper/PaperScanModal";
 import { PaperReviewView } from "@/components/student/paper/PaperReviewView";
@@ -244,18 +245,20 @@ export default function PracticeExamWorkspace({
           </button>
         </div>
 
-        <div className="flex-1 text-center px-2 min-w-0">
-          <h1
-            className="text-base sm:text-lg font-bold text-slate-900 tracking-tight truncate"
-            title={exam.title}
-          >
-            {exam.title}
-          </h1>
-          <p className="text-[11px] text-slate-500 font-normal truncate mt-0.5">
-            Kho Luyện đề • {exam.category || "Luyện đề"} • {durationMinutes} phút
-          </p>
-        </div>
-
+       <div className="flex-1 text-center px-2 min-w-0">
+  <div className="flex items-center justify-center gap-1.5 min-w-0">
+    <SeasonalHeaderAccent />
+    <h1
+      className="text-base sm:text-lg font-bold text-slate-900 tracking-tight truncate"
+      title={exam.title}
+    >
+      {exam.title}
+    </h1>
+  </div>
+  <p className="text-[11px] text-slate-500 font-normal truncate mt-0.5">
+    Kho Luyện đề • {exam.category || "Luyện đề"} • {durationMinutes} phút
+  </p>
+</div>
         <div className="shrink-0 flex items-center gap-2.5">
           <span className="text-xs font-semibold text-slate-700 hidden md:block max-w-[140px] truncate">
             {profile?.full_name || "Học sinh"}
