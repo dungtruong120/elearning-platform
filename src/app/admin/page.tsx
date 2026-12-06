@@ -1565,8 +1565,8 @@ function AdminDashboardContent() {
               .select(
                 "id, title, date, isoDate, shiftId, shiftName, timeSlot, meetingUrl, audience, target_mode, room, created_at"
               )
-              .order("created_at", { ascending: false })
-              .limit(50),
+              .order("isoDate", { ascending: true })
+              .limit(60),
             supabase
               .from("system_notifications")
               .select("id, title, content, type, createdAt, created_at")
@@ -3435,7 +3435,11 @@ function AdminDashboardContent() {
               setNewSessionForm={setNewSessionForm}
               handleCreateOnlineSession={handleCreateOnlineSession}
               onlineSessions={onlineSessions || []}
+              setOnlineSessions={setOnlineSessions}
               handleDeleteSession={handleDeleteSession}
+              chapters={chapters || []}
+              supabase={supabase}
+              showToast={showToast}
             />
           )}
 
