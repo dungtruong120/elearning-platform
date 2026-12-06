@@ -9,27 +9,31 @@ export function cn(...inputs: ClassValue[]) {
 export function formatEmbedUrl(url: string): string {
   if (!url) return "";
 
-  // Xử lý link Google Drive: /file/d/{FILE_ID}/view -> /file/d/{FILE_ID}/preview
-  if (url.includes("drive.google.com")) {
-    const driveMatch = url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+  const cleanUrl = String(url).trim();
+  if (!cleanUrl) return "";
+
+  // Xử lý link Google Drive: /file/d/{FILE_ID}/view hoặc ?id={FILE_ID} -> /file/d/{FILE_ID}/preview
+  if (cleanUrl.includes("drive.google.com")) {
+    const driveMatch =
+      cleanUrl.match(/\/file\/d\/([a-zA-Z0-9_-]+)/) ||
+      cleanUrl.match(/[?&]id=([a-zA-Z0-9_-]+)/);
     if (driveMatch && driveMatch[1]) {
       return `https://drive.google.com/file/d/${driveMatch[1]}/preview`;
     }
   }
 
-  // Xử lý link YouTube: youtu.be/{ID} hoặc youtube.com/watch?v={ID}
-  if (url.includes("youtu.be")) {
-    const id = url.split("youtu.be/")[1]?.split("?")[0];
-    return `https://www.youtube.com/embed/${id}`;
+  // Xử lý mọi định dạng link YouTube (watch, youtu.be, shorts, live, embed, v, mobile, ?si=...)
+  const ytMatch = cleanUrl.match(
+    /(?:youtube\.com\/(?:watch\?.*v=|embed\/|v\/|shorts\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/
+  );
+  if (ytMatch && ytMatch[1]) {
+    return `https://www.youtube.com/embed/${ytMatch[1]}`;
   }
 
-  if (url.includes("youtube.com/watch")) {
-    const match = url.match(/[?&]v=([^&]+)/);
-    if (match && match[1]) {
-      return `https://www.youtube.com/embed/${match[1]}`;
-    }
+  // Nếu là URL hợp lệ khác (ví dụ link embed sẵn) thì giữ nguyên
+  if (/^https?:\/\//i.test(cleanUrl)) {
+    return cleanUrl;
   }
 
-  // Đã là link embed sẵn
-  return url;
+  return "";
 }
