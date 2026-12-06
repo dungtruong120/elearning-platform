@@ -42,6 +42,7 @@ const SafePaperScanModal = PaperScanModal as React.ComponentType<any>;
 
 const DASHBOARD_CACHE_KEY = "tct_dashboard_cache_v1";
 const DASHBOARD_CACHE_TTL_MS = 30 * 1000; // 30 giây + đối soát updated_at của main_curriculum
+const STUDY_DATES_STORAGE_KEY = "tct_study_dates_v1";
 
 export type SubjectCategoryKey = "dai" | "hinh" | "tong_on" | "tang_cuong" | "hsa";
 
@@ -73,6 +74,41 @@ export const SUBJECT_CATEGORY_CONFIG: Record<
     shortLabel: "HSA"
   }
 };
+
+function formatLocalIsoDate(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function getDaysUntilMilestone(targetMonth1Based: number, targetDay: number, baseYear: number): number {
+  const now = new Date();
+  const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  let year = Math.max(baseYear, now.getFullYear());
+  let targetMidnight = new Date(year, targetMonth1Based - 1, targetDay).getTime();
+
+  while (targetMidnight < todayMidnight) {
+    year += 1;
+    targetMidnight = new Date(year, targetMonth1Based - 1, targetDay).getTime();
+  }
+
+  return Math.max(0, Math.round((targetMidnight - todayMidnight) / 86400000));
+}
+
+function parseGoalTargetScore(goalText: string): number {
+  const normalized = String(goalText || "").replace(/,/g, ".");
+  const matches = normalized.match(/\d+(?:\.\d+)?/g);
+  if (matches) {
+    for (const token of matches) {
+      const val = parseFloat(token);
+      if (!isNaN(val) && val >= 5 && val <= 10) {
+        return Number(val.toFixed(1));
+      }
+    }
+  }
+  return 9.0;
+}
 
 function pickFirstNonEmptyArray(...candidates: any[]): any[] {
   for (const cand of candidates) {
@@ -859,6 +895,28 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
     return 0;
   });
 
+  // LƯU NGÀY ĐĂNG NHẬP HÔM NAY CHO CHỈ SỐ CHUỖI NGÀY TỰ HỌC (0 BYTE EGRESS)
+  const [storedStudyDates, setStoredStudyDates] = useState<string[]>([]);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const todayKey = formatLocalIsoDate(new Date());
+      const raw = localStorage.getItem(STUDY_DATES_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      const list = Array.isArray(parsed)
+        ? parsed.filter((item) => typeof item === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item))
+        : [];
+      if (!list.includes(todayKey)) {
+        list.push(todayKey);
+      }
+      const trimmed = Array.from(new Set(list)).sort().slice(-90);
+      localStorage.setItem(STUDY_DATES_STORAGE_KEY, JSON.stringify(trimmed));
+      setStoredStudyDates(trimmed);
+    } catch {
+      setStoredStudyDates([formatLocalIsoDate(new Date())]);
+    }
+  }, []);
+
   const [previewExam, setPreviewExam] = useState<any | null>(null);
   const [selectedSysNotif, setSelectedSysNotif] = useState<any | null>(null);
   const [workspacePracticeExam, setWorkspacePracticeExam] = useState<any | null>(null);
@@ -901,7 +959,6 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
         (Array.isArray(examObj.sections) && examObj.sections.length > 0);
       if (hasLoaded && !forceRefreshMeta) return examObj;
 
-      // Kiểm tra cache đề thi theo quizId trong localStorage trước khi gọi Supabase
       if (!forceRefreshMeta && typeof window !== "undefined") {
         try {
           const cachedRaw = localStorage.getItem(`tct_exam_cache_${examObj.id}`);
@@ -1005,8 +1062,6 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
 
   /**
    * TẢI DỮ LIỆU DASHBOARD VỚI LỚP ĐỆM 30 GIÂY + ĐỐI SOÁT `updated_at` CỦA `curriculum_data`
-   * - Tự động bỏ qua cache ngay khi Admin vừa xóa bài hoặc đổi phân môn trên Supabase.
-   * - Ưu tiên `category` mới nhất từ `curriculum_data` / `dbLessons`, không để `localStorage` cũ ghi đè.
    */
   const fetchAuthAndData = useCallback(
     async (forceRefresh: boolean = false) => {
@@ -1030,7 +1085,6 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
         setTotalStudySeconds(studySecs);
       }
 
-      // Kiểm tra lớp đệm 30 giây + đối soát nhanh updated_at của curriculum_data trên Supabase
       if (!forceRefresh && typeof window !== "undefined") {
         try {
           const rawCache = sessionStorage.getItem(DASHBOARD_CACHE_KEY);
@@ -1143,7 +1197,6 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
       let latestExamsForCache: any[] | null = null;
       let latestNotifsForCache: any[] | null = null;
 
-      // 1. TẢI TOÀN BỘ CHƯƠNG, BÀI HỌC, BTVN & MERGE ĐẦY ĐỦ 5 MẢNG TÀI LIỆU TỪ curriculum_data
       try {
         const [chapsRes, lessonsFullRes, curriculumRes, hwRes] = await Promise.allSettled([
           supabase.from("chapters").select("*").order("created_at", { ascending: true }),
@@ -1237,7 +1290,6 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
 
         if (dbChapters && Array.isArray(dbChapters) && dbChapters.length > 0) {
           const formattedChapters = dbChapters.map((chap: any) => {
-            // Ưu tiên phân môn mới nhất từ curriculum_data hoặc dbChapters (không để localStorage cũ ghi đè)
             const rawChapCat =
               cloudChapCatMap.get(String(chap.id)) ||
               chap?.category ||
@@ -1253,7 +1305,6 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
                 .map((les: any) => {
                   const cloudLes = cloudLesMap.get(String(les.id));
                   const localLes = localLesMap.get(String(les.id));
-                  // Ưu tiên tuyệt đối category mới nhất từ curriculumChapters hoặc dbLessons
                   const rawLesCat =
                     cloudLes?.category ||
                     cloudLes?.subject_category ||
@@ -1324,7 +1375,6 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
         console.error("Lỗi tải chương trình học & BTVN:", e);
       }
 
-      // 2. TẢI DANH SÁCH ĐỀ LUYỆN THI SIÊU NHẸ (BỎ CỘT data ĐỂ KHÔNG TỐN EGRESS)
       try {
         setIsLoadingExams(true);
         let dbExams: any[] | null = null;
@@ -1410,7 +1460,6 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
         }
       } catch {}
 
-      // Lưu lớp đệm 30 giây vào sessionStorage (`tct_dashboard_cache_v1`)
       if (typeof window !== "undefined" && latestChaptersForCache && latestExamsForCache) {
         try {
           sessionStorage.setItem(
@@ -1425,7 +1474,6 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
         } catch {}
       }
 
-      // Đồng bộ lịch sử thi
       const mergedAttempts: any[] = readLocalAttempts();
 
       try {
@@ -1699,6 +1747,77 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
       return false;
     });
   }, [allAttempts, profile]);
+
+  // 3 CHỈ SỐ ĐỘNG LỰC CỐT LÕI CHO HỌC SINH LỚP 12 (0 BYTE EGRESS SUPABASE)
+  const motivationMetrics = useMemo(() => {
+    // 1. Đếm ngược Kỳ thi ĐGNL HSA Đợt 1 (15/03/2027) & Kỳ thi TN THPT (11/06/2027)
+    const daysToHsa = getDaysUntilMilestone(3, 15, 2027);
+    const daysToThpt = getDaysUntilMilestone(6, 11, 2027);
+
+    // 2. Chuỗi ngày tự học liên tiếp từ localStorage + myAttempts
+    const activeDates = new Set<string>(storedStudyDates);
+    const today = new Date();
+    activeDates.add(formatLocalIsoDate(today));
+
+    (myAttempts || []).forEach((att: any) => {
+      const rawDate = att?.createdAt || att?.created_at || att?.submittedAt;
+      if (!rawDate) return;
+      const dt = new Date(rawDate);
+      if (!isNaN(dt.getTime())) {
+        activeDates.add(formatLocalIsoDate(dt));
+      }
+    });
+
+    let streakDays = 0;
+    for (let offset = 0; offset < 365; offset++) {
+      const checkDate = new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset);
+      if (activeDates.has(formatLocalIsoDate(checkDate))) {
+        streakDays += 1;
+      } else {
+        break;
+      }
+    }
+
+    // 3. Tiến độ chạm Điểm mục tiêu (quy toàn bộ điểm bài làm về thang 10)
+    const targetScore = parseGoalTargetScore(studyGoal);
+    const normalizedScores: number[] = [];
+
+    (myAttempts || []).forEach((att: any) => {
+      if (!hasValidAttemptScore(att)) return;
+      const rawScore = Number(att.score ?? att.points);
+      if (isNaN(rawScore) || rawScore < 0) return;
+
+      const qId = String(att.quizId || att.quiz_id || att.exam_id || "").trim();
+      const matchedExam = practiceExams.find((pe: any) => String(pe?.id || "").trim() === qId);
+      const isHsa = isHsaExamItem(matchedExam, att) || rawScore > 10;
+
+      const scoreOn10 = isHsa
+        ? Math.min(10, Math.max(0, (rawScore / 150) * 10))
+        : Math.min(10, Math.max(0, rawScore));
+
+      normalizedScores.push(scoreOn10);
+    });
+
+    const scoredCount = normalizedScores.length;
+    const avgScore =
+      scoredCount > 0
+        ? normalizedScores.reduce((sum, val) => sum + val, 0) / scoredCount
+        : null;
+    const goalPercent =
+      avgScore !== null && targetScore > 0
+        ? Math.min(100, Math.max(0, Math.round((avgScore / targetScore) * 100)))
+        : 0;
+
+    return {
+      daysToHsa,
+      daysToThpt,
+      streakDays: Math.max(1, streakDays),
+      targetScore,
+      avgScore,
+      scoredCount,
+      goalPercent
+    };
+  }, [storedStudyDates, myAttempts, studyGoal, practiceExams]);
 
   const notificationsList = useMemo(() => {
     const combined: any[] = [];
@@ -2854,12 +2973,13 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
                 className="w-full"
               >
                 {/* ================================================================= */}
-                {/* TAB 1: `overview` (TỔNG QUAN — 3 KHỐI TINH GỌN "HÔM NAY CẦN LÀM GÌ?") */}
+                {/* TAB 1: `overview` (TỔNG QUAN)                                     */}
                 {/* ================================================================= */}
-               {activeTab === "overview" && (
-  <div className="w-full max-w-5xl mx-auto space-y-4 text-left">
-    <SeasonalGreetingBanner />
-    {/* KHỐI 1: THANH CHÀO MỪNG 1 DÒNG GỌN GÀNG + NÚT LÀM MỚI */}
+                {activeTab === "overview" && (
+                  <div className="w-full max-w-5xl mx-auto space-y-4 text-left">
+                    <SeasonalGreetingBanner />
+
+                    {/* KHỐI 1: THANH CHÀO MỪNG 1 DÒNG GỌN GÀNG + NÚT LÀM MỚI */}
                     <div className="bg-white rounded-xl p-4 border border-slate-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
                         <span className="text-sm font-bold text-slate-900">
@@ -2922,6 +3042,83 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
                             className={`w-3.5 h-3.5 ${isManualRefreshing ? "animate-spin" : ""}`}
                           />
                         </button>
+                      </div>
+                    </div>
+
+                    {/* DẢI THỐNG KÊ ĐỘNG LỰC & ĐẾM NGƯỢC KỲ THI (PHẲNG, SẠCH CHỮ, KHÔNG ICON) */}
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      {/* THẺ 1: ĐẾM NGƯỢC KỲ THI TRỌNG ĐIỂM */}
+                      <div className="bg-white rounded-xl border border-slate-200/90 p-3.5 flex flex-col justify-between gap-2">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                          Đếm ngược kỳ thi
+                        </span>
+                        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs text-slate-600">
+                          <span>
+                            Còn{" "}
+                            <strong className="text-base font-bold text-[#1D4ED8] tabular-nums">
+                              {motivationMetrics.daysToHsa} ngày
+                            </strong>{" "}
+                            <span className="text-[11px] text-slate-500">(ĐGNL HSA)</span>
+                          </span>
+                          <span className="text-slate-300">•</span>
+                          <span>
+                            <strong className="text-base font-bold text-slate-900 tabular-nums">
+                              {motivationMetrics.daysToThpt} ngày
+                            </strong>{" "}
+                            <span className="text-[11px] text-slate-500">(THPT QG)</span>
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-400">
+                          HSA Đợt 1 dự kiến 15/03 • TN THPT dự kiến 11/06
+                        </p>
+                      </div>
+
+                      {/* THẺ 2: CHUỖI NGÀY TỰ HỌC LIÊN TIẾP */}
+                      <div className="bg-white rounded-xl border border-slate-200/90 p-3.5 flex flex-col justify-between gap-2">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                          Chuỗi ngày tự học
+                        </span>
+                        <div className="text-base font-bold text-slate-900 tabular-nums">
+                          {motivationMetrics.streakDays} ngày liên tiếp
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          Đã ghi nhận tiến độ hôm nay
+                        </p>
+                      </div>
+
+                      {/* THẺ 3: TIẾN ĐỘ CHẠM ĐIỂM MỤC TIÊU */}
+                      <div className="bg-white rounded-xl border border-slate-200/90 p-3.5 flex flex-col justify-between gap-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                            Mục tiêu điểm số
+                          </span>
+                          {motivationMetrics.avgScore !== null && (
+                            <span className="text-[11px] font-bold text-[#1D4ED8] tabular-nums">
+                              {motivationMetrics.goalPercent}%
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-sm font-bold text-slate-900 tabular-nums">
+                          {motivationMetrics.avgScore !== null ? (
+                            <>
+                              TB hiện tại:{" "}
+                              <span className="text-[#1D4ED8]">
+                                {motivationMetrics.avgScore.toFixed(1)}
+                              </span>{" "}
+                              / {motivationMetrics.targetScore.toFixed(1)}đ
+                            </>
+                          ) : (
+                            <span className="text-slate-600 font-semibold">
+                              Chưa có điểm bài làm
+                            </span>
+                          )}
+                        </div>
+                        <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-[#1D4ED8] rounded-full transition-all duration-300"
+                            style={{ width: `${motivationMetrics.goalPercent}%` }}
+                          />
+                        </div>
                       </div>
                     </div>
 
@@ -4159,7 +4356,7 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
         }}
       />
 
-     {activePaperScanState && (
+      {activePaperScanState && (
         <SafePaperScanModal
           isOpen={Boolean(activePaperScanState)}
           onClose={() => setActivePaperScanState(null)}
@@ -4176,4 +4373,5 @@ function StudentOfflineDashboard({ initialProfile, onLogout }: StudentOfflineDas
     </div>
   );
 }
+
 export default StudentOfflineDashboard;
