@@ -754,7 +754,8 @@ export function LessonWorkspaceView({
           </button>
         </div>
 
-        <div className="flex-1 text-center px-2 min-w-0">
+        <div className="flex items-center justify-center gap-1.5 min-w-0">
+  <SeasonalHeaderAccent />
           <h1 className="text-base sm:text-lg font-bold text-slate-900 truncate">
             {lesson?.title || "Chi tiết bài học"}
           </h1>
@@ -762,7 +763,7 @@ export function LessonWorkspaceView({
             Chương trình học • {lesson?.format || "Zoom"} • {lesson?.duration || 45} phút
           </p>
         </div>
-
+</div>
         <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
           {isResolvingExam && (
             <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 text-[#1D4ED8] border border-blue-200 text-[11px] font-semibold">
