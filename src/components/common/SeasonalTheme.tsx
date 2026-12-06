@@ -61,18 +61,12 @@ const SEASON_CONFIGS: Record<Exclude<SeasonKey, "none">, SeasonConfig> = {
 
 // Kho lời chúc & mẹo ôn thi Toán 12 / ĐGNL HSA cho Hộp quà bí ẩn mỗi ngày (0 byte Egress)
 const DAILY_MYSTERY_GIFTS: string[] = [
-  "Quà hôm nay: Công thức tính nhanh thể tích tứ diện đều cạnh a là V = a³√2 / 12. Chúc bạn bứt phá điểm số!",
-  "Quà hôm nay: Bán kính mặt cầu ngoại tiếp hình chóp đều cạnh bên b, chiều cao h là R = b² / (2h). Giữ vững phong độ nhé!",
-  "Quà hôm nay: Tích phân từng phần ưu tiên đặt u theo thứ tự Nhất log, Nhì đa, Tam lượng, Tứ mũ. Làm bài thật chắc tay!",
-  "Quà hôm nay: Trong Oxyz, khoảng cách từ điểm M(x₀;y₀;z₀) đến mặt phẳng (P): Ax+By+Cz+D=0 là |Ax₀+By₀+Cz₀+D| / √(A²+B²+C²).",
-  "Quà hôm nay: Diện tích hình phẳng giới hạn bởi y = f(x), y = g(x) trên [a;b] là tích phân của |f(x) - g(x)| từ a đến b.",
-  "Quà hôm nay: Đề ĐGNL HSA luôn ưu tiên đọc kỹ điều kiện xác định và đơn vị trước khi điền đáp số ngắn. Cố lên sĩ tử TCT!",
-  "Quà hôm nay: Hàm bậc ba y = ax³ + bx² + cx + d có hai điểm cực trị khi và chỉ khi b² - 3ac > 0. Chúc bạn ôn tập hiệu quả!",
-  "Quà hôm nay: Phương trình mặt cầu tâm I(a;b;c) bán kính R là (x-a)² + (y-b)² + (z-c)² = R². Đừng quên đổi dấu tọa độ tâm!",
-  "Quà hôm nay: Với cấp số cộng, uₙ = u₁ + (n - 1)d và tổng Sₙ = n(u₁ + uₙ)/2. Ôn chắc nền tảng để ăn trọn điểm dễ!",
-  "Quà hôm nay: Xác suất có điều kiện P(A|B) = P(A ∩ B) / P(B). Kẻ sơ đồ cây giúp giải cực nhanh câu xác suất thực tế!",
-  "Quà hôm nay: Đường tiệm cận xiên y = ax + b của phân thức bậc 2 trên bậc 1 tìm cực nhanh bằng phép chia đa thức. Chúc bạn học tốt!",
-  "Quà hôm nay: Mẹo thi Trắc nghiệm Đúng/Sai: kiểm tra kỹ từng mệnh đề độc lập, vì 4/4 ý đúng mới trọn 1.0 điểm tối đa!"
+  "Chúc bạn một mùa Giáng sinh an lành, ấm áp và tràn đầy năng lượng bứt phá điểm số!",
+  "Giáng sinh vui vẻ! Chúc sĩ tử TCT giữ vững phong độ, tự tin chinh phục mục tiêu đã đặt ra.",
+  "Chúc bạn mùa lễ hội thật nhiều niềm vui, học đâu chắc đó và bứt tốc ngoạn mục trong chặng tới!",
+  "Món quà Giáng sinh gửi bạn: Sự bình tĩnh, tự tin và thật nhiều may mắn trong mọi bài kiểm tra!",
+  "Chúc bạn có một Giáng sinh thật trọn vẹn bên gia đình và luôn giữ lửa đam mê học tập mỗi ngày!",
+  "Giáng sinh an lành! Mong mọi nỗ lực âm thầm hôm nay của bạn sẽ nở hoa thành điểm số rực rỡ!"
 ];
 
 function getTodayDateKey(): string {
@@ -518,61 +512,32 @@ export function SeasonalHeaderAccent() {
 export function SeasonalGreetingBanner() {
   const { fxEnabled, mounted } = useSeasonalFxEnabled();
   const [dismissed, setDismissed] = useState<boolean>(false);
-  const [giftOpened, setGiftOpened] = useState<boolean>(false);
-  const [giftMessage, setGiftMessage] = useState<string>("");
+  const [giftIndex, setGiftIndex] = useState<number | null>(null);
   const [showGiftBurst, setShowGiftBurst] = useState<boolean>(false);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    try {
-      const todayKey = getTodayDateKey();
-      const storageGiftKey = `tct_xmas_gift_opened_${todayKey}`;
-      const savedGift = window.localStorage.getItem(storageGiftKey);
-      if (savedGift) {
-        setGiftOpened(true);
-        setGiftMessage(
-          savedGift === "1"
-            ? DAILY_MYSTERY_GIFTS[getGiftIndexForDate(todayKey)]
-            : savedGift
-        );
-      }
-    } catch {}
-  }, []);
 
   if (ACTIVE_SEASON === "none" || !mounted || !fxEnabled || dismissed) return null;
 
   const config = SEASON_CONFIGS[ACTIVE_SEASON];
+  const giftOpened = giftIndex !== null;
 
   const handleOpenMysteryGift = () => {
-    if (giftOpened) return;
-    const todayKey = getTodayDateKey();
-    const storageGiftKey = `tct_xmas_gift_opened_${todayKey}`;
-    const chosenMsg = DAILY_MYSTERY_GIFTS[getGiftIndexForDate(todayKey)];
-
-    setGiftOpened(true);
-    setGiftMessage(chosenMsg);
+    setGiftIndex((prev) => {
+      if (prev === null) {
+        return Math.floor(Math.random() * DAILY_MYSTERY_GIFTS.length);
+      }
+      return (prev + 1) % DAILY_MYSTERY_GIFTS.length;
+    });
     setShowGiftBurst(true);
-
-    if (typeof window !== "undefined") {
-      try {
-        window.localStorage.setItem(storageGiftKey, chosenMsg);
-      } catch {}
-    }
-
     setTimeout(() => {
       setShowGiftBurst(false);
-    }, 620);
-  };
-
-  const handleDismiss = () => {
-    setDismissed(true);
+    }, 580);
   };
 
   return (
     <div
-      className={`relative overflow-visible rounded-xl bg-white border ${config.bannerBorderClass} px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-700`}
+      className={`relative overflow-visible rounded-xl bg-white border ${config.bannerBorderClass} px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-slate-700`}
     >
-      {/* Dải tuyết trắng gợn sóng mỏng (6px) phủ dọc mép trên cùng của thẻ */}
+      {/* Dải tuyết trắng gợn sóng mỏng (6px) phủ dọc mép trên */}
       {ACTIVE_SEASON === "christmas" && (
         <svg
           viewBox="0 0 400 6"
@@ -589,14 +554,14 @@ export function SeasonalGreetingBanner() {
         </svg>
       )}
 
-      {/* BÊN TRÁI: MINH HỌA VECTOR CÂY THÔNG + NGƯỜI TUYẾT MINI & LỜI CHÚC */}
-      <div className="flex items-center gap-3 min-w-0 flex-1">
+      {/* HÀNG TRÊN (MOBILE) / BÊN TRÁI (DESKTOP): CÂY THÔNG + NGƯỜI TUYẾT & LỜI CHÚC */}
+      <div className="flex items-start sm:items-center gap-2.5 w-full sm:w-auto sm:flex-1 min-w-0">
         {ACTIVE_SEASON === "christmas" && (
           <svg
             viewBox="0 0 44 26"
             fill="none"
             aria-hidden="true"
-            className="w-11 h-6 shrink-0 select-none"
+            className="w-10 h-6 shrink-0 select-none mt-0.5 sm:mt-0"
           >
             <rect x="10.8" y="20.5" width="2.4" height="3.5" rx="0.5" fill="#92400E" />
             <path
@@ -622,31 +587,28 @@ export function SeasonalGreetingBanner() {
           </svg>
         )}
 
-        <div className="min-w-0 space-y-0.5">
-          <p className="font-medium leading-snug text-slate-700">{config.greeting}</p>
-          {ACTIVE_SEASON === "christmas" && giftOpened && giftMessage && (
-            <p className="text-[11px] font-semibold text-[#1D4ED8] leading-snug">
-              {giftMessage}
+        <div className="min-w-0 flex-1 space-y-0.5">
+          {!giftOpened ? (
+            <p className="font-medium leading-relaxed text-slate-700 break-words">
+              {config.greeting}
+            </p>
+          ) : (
+            <p className="font-semibold leading-relaxed text-[#1D4ED8] break-words">
+              {DAILY_MYSTERY_GIFTS[giftIndex]}
             </p>
           )}
         </div>
       </div>
 
-      {/* BÊN PHẢI: HỘP QUÀ BÍ ẨN MỖI NGÀY + NÚT ĐÓNG */}
-      <div className="flex items-center gap-2.5 shrink-0">
+      {/* HÀNG DƯỚI (MOBILE) / BÊN PHẢI (DESKTOP): HỘP QUÀ & NÚT ĐÓNG */}
+      <div className="flex items-center justify-end gap-2 w-full sm:w-auto shrink-0 pt-1.5 sm:pt-0 border-t sm:border-t-0 border-slate-100">
         {ACTIVE_SEASON === "christmas" && (
           <button
             type="button"
             onClick={handleOpenMysteryGift}
-            disabled={giftOpened}
-            title={
-              giftOpened
-                ? "Bạn đã mở hộp quà hôm nay"
-                : "Bấm để mở hộp quà bí ẩn hôm nay"
-            }
             className={`relative inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
               giftOpened
-                ? "bg-[#F8FAFC] border-slate-200/90 text-slate-500 cursor-default"
+                ? "bg-[#F8FAFC] hover:bg-slate-100 border-slate-200/90 text-slate-600"
                 : "bg-blue-50/70 hover:bg-blue-50 border-blue-200/90 text-[#1D4ED8]"
             }`}
           >
@@ -686,7 +648,7 @@ export function SeasonalGreetingBanner() {
               viewBox="0 0 28 28"
               fill="none"
               aria-hidden="true"
-              className="w-7 h-7 shrink-0"
+              className="w-6 h-6 shrink-0"
               style={
                 !giftOpened
                   ? {
@@ -734,14 +696,14 @@ export function SeasonalGreetingBanner() {
             </svg>
 
             <span className="whitespace-nowrap">
-              {giftOpened ? "Đã mở quà hôm nay" : "Mở quà hôm nay"}
+              {giftOpened ? "Rút lời chúc khác" : "Mở quà lời chúc"}
             </span>
           </button>
         )}
 
         <button
           type="button"
-          onClick={handleDismiss}
+          onClick={() => setDismissed(true)}
           className="px-2 py-1 rounded-md text-[11px] font-medium text-slate-400 hover:text-slate-700 hover:bg-[#F8FAFC] transition-colors cursor-pointer"
         >
           Đóng
