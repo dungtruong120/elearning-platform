@@ -733,12 +733,12 @@ const LESSON_RESPONSE_SCHEMA = {
           stepIndex: { type: Type.INTEGER },
           boardTitle: {
             type: Type.STRING,
-            description: "Nhãn ngắn gọn nội bộ (2-5 từ) dùng trong Step Editor quản trị."
+            description: "Tiêu đề ý ngắn 3-8 từ tiếng Việt hiển thị thành đầu mục có chấm tròn đỏ trên bảng (VD: Xác định tiệm cận đứng, Kiểm tra điểm đi qua, Kết luận đáp án). KHÔNG có tiền tố Bước n."
           },
           boardLatex: {
             type: Type.STRING,
             description:
-              "Nội dung viết tay cô đọng lên giấy vở iPad (bọc công thức trong $...$ hoặc $$...$$, tách dòng bằng \\n). TUYỆT ĐỐI không ghi 'Bước 1:', 'Phân tích giả thiết:'."
+              "Các dòng biến đổi viết gọn thụt lề dưới tiêu đề ý (CHỈ bọc công thức toán trong $...$ hoặc $$...$$, KHÔNG bọc chữ tiếng Việt vào $; tách dòng bằng \\n). TUYỆT ĐỐI không ghi 'Bước 1:', 'Phân tích giả thiết:'."
           },
           speech: {
             type: Type.STRING,
@@ -801,11 +801,14 @@ QUY TẮC BẮT BUỘC:
    - Đi thẳng vào điểm mấu chốt ngay giây đầu tiên, dứt khoát, trực quan (VD: "Nhìn vào đồ thị này, đập vào mắt đầu tiên là đường tiệm cận đứng nằm ở ích bằng âm một, nên mình gạch bỏ ngay hai đáp án C và D.").
    - Tuyệt đối không dùng emoji.
 2. Lời thoại đọc (speech) tối ưu cho ElevenLabs Voice Clone / Edge-TTS:
+   - Toàn bộ speech của các nhịp sẽ được NỐI THÀNH MỘT BÀI NÓI LIỀN MẠCH và thu âm 1 lần duy nhất, nên mỗi speech là 1-3 câu hoàn chỉnh kết thúc bằng dấu chấm, các nhịp tiếp nối tự nhiên như một mạch giảng, không lặp lại câu mở đầu.
    - TUYỆT ĐỐI KHÔNG chứa ký hiệu LaTeX thô (\\frac, \\sqrt, ^2, $, \\cdot, \\Leftrightarrow...), KHÔNG dùng ngoặc vuông [[...]] hay dấu gạch đứng |.
    - Phiên âm chuẩn 100% sang tiếng Việt tự nhiên: số âm đọc là "âm một", "âm hai"; phân số đọc "a phần b"; biến toán học đọc "i bằng...", "ích bằng...", "ích tiến tới cộng trừ vô cùng".
    - TUYỆT ĐỐI không lặp từ hay lặp tên biến liền nhau (không viết "y y bằng", "x x bằng").
    - Ngắt nhịp bằng dấu phẩy (,) và dấu chấm (.) như hơi thở tự nhiên của người nói.
-3. CHỮ VIẾT TAY CÔ ĐỌNG TRÊN GIẤY VỞ IPAD (boardLatex):
+3. LỜI GIẢI TRÊN BẢNG VIDEO (boardTitle + boardLatex):
+   - boardTitle: tiêu đề ý ngắn 3-8 từ tiếng Việt như đầu mục trên bảng (VD: "Xác định tiệm cận đứng", "Kiểm tra điểm đi qua", "Kết luận đáp án"), KHÔNG có tiền tố "Bước n:". Trình phát hiển thị boardTitle thành đầu mục có chấm tròn đỏ, các dòng boardLatex thụt lề bên dưới.
+   - QUY TẮC DẤU $: CHỈ bọc CÔNG THỨC TOÁN HỌC trong $...$. TUYỆT ĐỐI KHÔNG bọc chữ tiếng Việt vào $...$ vì KaTeX sẽ biến chữ thành chữ nghiêng dính liền. ĐÚNG: "TCĐ: $x = -1$", "Mẫu số $= 0 \\Rightarrow x = -1$", "Loại C, D." — SAI: "$TCĐ: x = -1$", "$Mẫu số = 0$ nên loại C".
    - Viết thật ngắn gọn, súc tích bằng ký hiệu toán học như thầy viết tay lên giấy nháp sạch (VD: "TCĐ: $x = -1 \\Rightarrow$ loại C, D.", "Đồ thị đi qua $(-2; 4) \\Rightarrow y(-2) = \\frac{-2-2}{-2+1} = 4$ (thỏa mãn).", "$\\Rightarrow$ Chọn A.").
    - TUYỆT ĐỐI KHÔNG viết các tiền tố máy móc như "Bước 0:", "Bước 1:", "Bước 2:", "Phân tích giả thiết:", "Kết luận:" vào trong boardLatex.
    - MỌI biểu thức toán học, biến số, phương trình, phân số, giới hạn BẮT BUỘC bọc trong $...$ hoặc $$...$$.
@@ -902,14 +905,33 @@ function normalizeInkColor(raw: unknown, isFinalStep: boolean): AiInkColor {
   return isFinalStep ? "red" : "black";
 }
 
-/** Gỡ bỏ các tiền tố máy móc như "Bước 1:", "Phân tích giả thiết:" nếu AI lỡ viết vào boardLatex. */
+/**
+ * Sửa lỗi AI lỡ bọc chữ tiếng Việt vào $...$ (VD: `$TCĐ: x = -1$` -> `TCĐ: $x = -1$`)
+ * để KaTeX không biến chữ tiếng Việt thành chữ nghiêng dính liền.
+ */
+function repairVietnameseInsideMath(line: string): string {
+  return String(line || "").replace(/(?<!\$)\$(?!\$)([^$\n]+?)\$(?!\$)/g, (whole, inner: string) => {
+    const m = inner.match(/^\s*([^:=\\{}^_$]{2,40}?)\s*:\s*(.+)$/);
+    if (!m) return whole;
+    const label = m[1].trim();
+    if (!/\p{L}{2,}/u.test(label)) return whole;
+    return `${label}: $${m[2].trim()}$`;
+  });
+}
+
+/** Gỡ bỏ các tiền tố máy móc như "Bước 1:", "Phân tích giả thiết:" nếu AI lỡ viết vào boardLatex / boardTitle. */
 function stripBoardStepPrefix(rawLatex: string): string {
   return String(rawLatex || "")
     .split("\n")
     .map((line) =>
-      line
-        .replace(/^\s*(?:Bước\s*\d+\s*[:.-]\s*|Phân tích giả thiết\s*[:.-]\s*|Phân tích đề(?:\s*bài)?\s*[:.-]\s*|Kết luận\s*[:.-]\s*)/i, "")
-        .trimEnd()
+      repairVietnameseInsideMath(
+        line
+          .replace(
+            /^\s*(?:Bước\s*\d+\s*[:.-]\s*|Phân tích giả thiết\s*[:.-]\s*|Phân tích đề(?:\s*bài)?\s*[:.-]\s*|Kết luận\s*[:.-]\s*)/i,
+            ""
+          )
+          .trimEnd()
+      )
     )
     .filter((line) => line.trim().length > 0)
     .join("\n")
@@ -999,51 +1021,85 @@ function normalizePenAction(raw: any, stepIndex: number): AiPenAction | undefine
 }
 
 /**
- * Thu âm toàn bộ các bước bằng 1 nhà cung cấp đồng nhất (ElevenLabs hoặc Edge-TTS)
- * để đảm bảo đồng nhất chất giọng + sample rate / bitrate trên toàn bộ file MP3 ghép.
+ * Nối toàn bộ lời thoại các bước thành MỘT đoạn văn liền mạch duy nhất
+ * (ngăn cách tự nhiên bằng dấu chấm câu ". ") để TTS đọc một hơi từ đầu đến cuối câu,
+ * không còn khoảng lặng chèn giữa các request rời rạc gây khựng / đứt nhịp.
  */
-async function synthesizeAllStepsWithProvider(params: {
+function joinSpeechesIntoSingleTake(speeches: string[]): string {
+  return speeches
+    .map((s) => String(s || "").trim())
+    .filter(Boolean)
+    .map((s) => (/[.!?\u2026]$/.test(s) ? s : s.replace(/[,;:\s]+$/, "") + "."))
+    .join(" ");
+}
+
+function countSpeechWords(speech: string): number {
+  return String(speech || "")
+    .split(/\s+/)
+    .filter(Boolean).length;
+}
+
+/**
+ * Phân bổ tổng thời lượng thực tế của file MP3 cho từng bước tỷ lệ thuận chính xác theo số từ
+ * (stepWords / totalWords * totalAudioMs). Mốc cuối luôn trùng khít 100% tổng độ dài file âm thanh.
+ */
+function allocateStepDurationsMs(speeches: string[], totalAudioMs: number): number[] {
+  const weights = speeches.map((s) => Math.max(1, countSpeechWords(s)));
+  const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
+  const total = Math.max(0, Math.round(totalAudioMs));
+  const out: number[] = [];
+  let cumWeight = 0;
+  let prevBoundary = 0;
+
+  for (let i = 0; i < weights.length; i++) {
+    cumWeight += weights[i];
+    const boundary =
+      i === weights.length - 1 ? total : Math.round((total * cumWeight) / totalWeight);
+    out.push(Math.max(0, boundary - prevBoundary));
+    prevBoundary = boundary;
+  }
+  return out;
+}
+
+/**
+ * Thu âm TOÀN BỘ lời giảng của 1 câu bằng DUY NHẤT 1 request TTS (ElevenLabs hoặc Edge-TTS),
+ * đo tổng độ dài thực tế bằng measureMp3DurationMs rồi chia mốc startMs / endMs cho từng bước theo số từ.
+ */
+async function synthesizeSingleTake(params: {
   speeches: string[];
   provider: "elevenlabs" | "edge_tts";
   elevenLabsApiKey?: string;
   elevenLabsVoiceId?: string;
   edgeVoiceName: string;
-}): Promise<{ chunks: Buffer[]; stepDurationsMs: number[] }> {
+}): Promise<{ buffer: Buffer; totalAudioMs: number; stepDurationsMs: number[] }> {
   const { speeches, provider, elevenLabsApiKey, elevenLabsVoiceId, edgeVoiceName } = params;
-  const chunks: Buffer[] = [];
-  const stepDurationsMs: number[] = [];
-  const silenceProfile = provider === "elevenlabs" ? "22050_32" : "24000_48";
-  const fallbackBps = provider === "elevenlabs" ? BYTES_PER_SEC_32KBPS : BYTES_PER_SEC_48KBPS;
-
-  for (let i = 0; i < speeches.length; i++) {
-    const cleanSpeech = speeches[i];
-    if (!cleanSpeech) {
-      const sil = createSilenceBuffer(2500, silenceProfile);
-      chunks.push(sil);
-      stepDurationsMs.push(measureMp3DurationMs(sil, fallbackBps));
-      continue;
-    }
-
-    const speechBuf =
-      provider === "elevenlabs"
-        ? await synthesizeElevenLabsChunk(
-            cleanSpeech,
-            elevenLabsApiKey as string,
-            elevenLabsVoiceId as string
-          )
-        : await synthesizeEdgeTtsChunk(cleanSpeech, edgeVoiceName);
-
-    const exactAudioMs = measureMp3DurationMs(speechBuf, fallbackBps);
-    const desiredStepMs = Math.max(2200, exactAudioMs + STEP_SAFETY_BUFFER_MS);
-    const silenceNeededMs = Math.max(STEP_SAFETY_BUFFER_MS, desiredStepMs - exactAudioMs);
-    const silenceBuf = createSilenceBuffer(silenceNeededMs, silenceProfile);
-    const exactSilenceMs = measureMp3DurationMs(silenceBuf, fallbackBps);
-
-    chunks.push(speechBuf, silenceBuf);
-    stepDurationsMs.push(exactAudioMs + exactSilenceMs);
+  const fullText = joinSpeechesIntoSingleTake(speeches);
+  if (!fullText) {
+    throw new Error("Không có lời thoại nào để thu âm.");
   }
 
-  return { chunks, stepDurationsMs };
+  const fallbackBps = provider === "elevenlabs" ? BYTES_PER_SEC_32KBPS : BYTES_PER_SEC_48KBPS;
+
+  const buffer =
+    provider === "elevenlabs"
+      ? await synthesizeElevenLabsChunk(
+          fullText,
+          elevenLabsApiKey as string,
+          elevenLabsVoiceId as string,
+          30000
+        )
+      : await synthesizeEdgeTtsChunk(fullText, edgeVoiceName, 25000);
+
+  const totalAudioMs = measureMp3DurationMs(buffer, fallbackBps);
+  if (totalAudioMs <= 0) {
+    throw new Error("Không đo được thời lượng file âm thanh vừa thu.");
+  }
+
+  return {
+    buffer,
+    totalAudioMs,
+    stepDurationsMs: allocateStepDurationsMs(speeches, totalAudioMs)
+  };
 }
 
 async function synthesizeStepsAndUploadAudio(params: {
@@ -1085,15 +1141,15 @@ async function synthesizeStepsAndUploadAudio(params: {
 
   if (elevenLabsApiKey && elevenLabsVoiceId) {
     try {
-      const result = await synthesizeAllStepsWithProvider({
+      const take = await synthesizeSingleTake({
         speeches: normalizedSpeeches,
         provider: "elevenlabs",
         elevenLabsApiKey,
         elevenLabsVoiceId,
         edgeVoiceName
       });
-      mergedChunks = result.chunks;
-      stepDurationsMs = result.stepDurationsMs;
+      mergedChunks = [take.buffer];
+      stepDurationsMs = take.stepDurationsMs;
       ttsProvider = "elevenlabs";
       usedVoiceName = elevenLabsVoiceId;
     } catch (elErr) {
@@ -1106,13 +1162,13 @@ async function synthesizeStepsAndUploadAudio(params: {
 
   if (ttsProvider === "none") {
     try {
-      const result = await synthesizeAllStepsWithProvider({
+      const take = await synthesizeSingleTake({
         speeches: normalizedSpeeches,
         provider: "edge_tts",
         edgeVoiceName
       });
-      mergedChunks = result.chunks;
-      stepDurationsMs = result.stepDurationsMs;
+      mergedChunks = [take.buffer];
+      stepDurationsMs = take.stepDurationsMs;
       ttsProvider = "edge_tts";
       usedVoiceName = edgeVoiceName;
     } catch (edgeErr) {
@@ -1120,6 +1176,7 @@ async function synthesizeStepsAndUploadAudio(params: {
         `[generate-ai-lesson] Edge-TTS cũng gặp lỗi cho ${questionLabel}, dùng bộ đếm thời gian ước lượng:`,
         edgeErr instanceof Error ? edgeErr.message : edgeErr
       );
+      mergedChunks = [];
       stepDurationsMs = normalizedSpeeches.map((sp) => estimateSpeechDurationMs(sp));
       ttsProvider = "none";
     }
@@ -1149,7 +1206,11 @@ async function synthesizeStepsAndUploadAudio(params: {
       stepIndex: i,
       startMs,
       endMs,
-      boardTitle: String(st?.boardTitle || `Ý ${i + 1}`).trim(),
+      boardTitle:
+        (preserveRawBoardAndSpeech
+          ? String(st?.boardTitle || "").trim()
+          : stripBoardStepPrefix(String(st?.boardTitle || "")).replace(/\s*\n\s*/g, " ")) ||
+        `Ý ${i + 1}`,
       boardLatex: cleanBoardLatex,
       speech: preserveRawBoardAndSpeech ? rawSpeech : ttsSpeech,
       promptHighlights: normalizePromptHighlights(st?.promptHighlights),
@@ -1399,9 +1460,10 @@ export async function POST(req: NextRequest) {
         } catch (err) {
           lastModelError = err;
           const errMsg = err instanceof Error ? err.message : String(err || "");
-          const isTransient = /503|429|404|UNAVAILABLE|overloaded|high demand|RESOURCE_EXHAUSTED|not found/i.test(
-            errMsg
-          );
+          const isTransient =
+            /503|429|404|UNAVAILABLE|overloaded|high demand|RESOURCE_EXHAUSTED|not found/i.test(
+              errMsg
+            );
           if (!isTransient) {
             throw err;
           }
