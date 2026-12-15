@@ -7,7 +7,8 @@ import type {
   AiLessonStep,
   AiPenAction,
   AiQuestionDiagram,
-  AiQuestionLesson
+  AiQuestionLesson,
+  TeacherAnnotationItem
 } from "@/types/ai-lesson";
 
 export const runtime = "nodejs";
@@ -35,7 +36,7 @@ const PAUSE_TOKEN = "\uE000";
 
 /**
  * 1 khung câm hợp lệ MPEG-2 Layer III, 22050Hz, 32kbps, Mono (khớp 100% ElevenLabs mp3_22050_32):
- * kích thước = floor(72 * 32000 / 22050) = 104 bytes ≈ 26.122ms.
+ * kích thước = floor(72 * 32000 / 22050) = 104 bytes ≈ 26.12245ms.
  */
 const SILENT_FRAME_22KHZ_32K_MS = (576 / 22050) * 1000;
 const SILENT_MP3_FRAME_22KHZ_32K = (() => {
@@ -126,7 +127,6 @@ function normalizeVietnameseMathSpeech(text: string): string {
   let s = String(text || "");
   if (!s.trim()) return "";
 
-  // 1. Xóa ngoặc vuông nhấn cũ `[[` `]]`, dấu `|` và ký hiệu bọc LaTeX `$`
   s = s
     .replace(/\[\[/g, "")
     .replace(/\]\]/g, "")
@@ -134,12 +134,10 @@ function normalizeVietnameseMathSpeech(text: string): string {
     .replace(/\$\$/g, " ")
     .replace(/\$/g, " ");
 
-  // 2. Gộp trước các từ/chữ cái lặp liền kề (VD: "y y = 2" -> "y = 2")
   const dupWordRe = /(^|[\s,.;:!?()'"-])(\p{L}+)\s+\2(?=$|[\s,.;:!?()'"-])/giu;
   s = s.replace(dupWordRe, "$1$2");
   s = s.replace(dupWordRe, "$1$2");
 
-  // 3. Phân số `\dfrac{a}{b}` / `\frac{a}{b}` -> `a phần b` (hỗ trợ lồng nhau)
   for (let pass = 0; pass < 4; pass++) {
     const next = s.replace(/\\d?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, (_, num, den) => {
       return ` ${speakFractionPart(num)} phần ${speakFractionPart(den)} `;
@@ -148,7 +146,6 @@ function normalizeVietnameseMathSpeech(text: string): string {
     s = next;
   }
 
-  // 4. Vô cực & giới hạn
   s = s
     .replace(/\\pm\s*\\infty|±\s*∞/g, " cộng trừ vô cùng ")
     .replace(/\\mp\s*\\infty/g, " trừ cộng vô cùng ")
@@ -156,7 +153,6 @@ function normalizeVietnameseMathSpeech(text: string): string {
     .replace(/[-−]\s*\\infty|[-−]\s*∞/g, " âm vô cùng ")
     .replace(/\\infty|∞/g, " vô cùng ");
 
-  // 5. Biến đứng cạnh dấu toán / ngoặc hàm / mũi tên tiến tới
   s = s
     .replace(/(?<![a-zA-Z\p{L}])x\s*(?:\\to|\\rightarrow|->|→)/giu, " ích tiến tới ")
     .replace(/(?<![a-zA-Z\p{L}])y\s*(?:\\to|\\rightarrow|->|→)/giu, " i tiến tới ")
@@ -172,7 +168,6 @@ function normalizeVietnameseMathSpeech(text: string): string {
     .replace(/(?<![a-zA-Z\p{L}])f\s*\(\s*x\s*\)/giu, " ép ích ")
     .replace(/(\d+)\s*x(?![a-zA-Z\p{L}])/giu, "$1 ích");
 
-  // 6. Các lệnh & toán tử LaTeX còn lại
   s = s
     .replace(/\\sqrt\s*\{([^{}]+)\}/g, " căn bậc hai của $1 ")
     .replace(/\\sqrt/g, " căn bậc hai của ")
@@ -194,13 +189,11 @@ function normalizeVietnameseMathSpeech(text: string): string {
     .replace(/[{}^_\\]/g, " ")
     .replace(/(?<=\s)=(?=\s)/g, " bằng ");
 
-  // 7. Chuyển dấu âm trước số (`-1`, `-2`, `(-2; 4)`, `tại -1`, `bằng - 2`) -> `âm 1`, `âm 2`
   s = s
     .replace(/(?<=(?:bằng|tại|tiến tới|là|được|từ|đến|tới|khác))\s*[-−]\s*(\d+(?:[.,]\d+)?)/giu, " âm $1")
     .replace(/(?<![\p{L}\d)\]])[-−](\d+(?:[.,]\d+)?)/gu, "âm $1")
     .replace(/(\d+)\s+[-−]\s+(\d+)/g, "$1 trừ $2");
 
-  // 8. Gộp lại các từ lặp liền kề & lặp đồng âm sau phiên âm (VD: "y y", "y i", "i i", "ích x")
   s = s.replace(/\s+/g, " ").trim();
   s = s.replace(dupWordRe, "$1$2");
   s = s.replace(dupWordRe, "$1$2");
@@ -250,7 +243,6 @@ function parseMpegAudioFrames(mp3Buffer: Buffer): ParsedMpegFrame[] {
   let offset = 0;
   let limit = mp3Buffer.length;
 
-  // Bỏ qua ID3v2 header ở đầu file nếu có
   if (
     mp3Buffer.length >= 10 &&
     mp3Buffer[0] === 0x49 &&
@@ -266,7 +258,6 @@ function parseMpegAudioFrames(mp3Buffer: Buffer): ParsedMpegFrame[] {
     offset = Math.min(mp3Buffer.length, 10 + id3Size + hasFooter);
   }
 
-  // Bỏ qua ID3v1 tag 128 byte ở cuối file nếu có ("TAG")
   if (
     limit - offset >= 128 &&
     mp3Buffer[limit - 128] === 0x54 &&
@@ -288,12 +279,12 @@ function parseMpegAudioFrames(mp3Buffer: Buffer): ParsedMpegFrame[] {
     const b2 = mp3Buffer[offset + 2];
     const b3 = mp3Buffer[offset + 3];
 
-    const versionBits = (b1 >> 3) & 0x03; // 0=MPEG2.5, 1=reserved, 2=MPEG2, 3=MPEG1
-    const layerBits = (b1 >> 1) & 0x03;   // 0=reserved, 1=LayerIII, 2=LayerII, 3=LayerI
+    const versionBits = (b1 >> 3) & 0x03;
+    const layerBits = (b1 >> 1) & 0x03;
     const bitrateIndex = (b2 >> 4) & 0x0f;
     const sampleRateIndex = (b2 >> 2) & 0x03;
     const padding = (b2 >> 1) & 0x01;
-    const channelMode = (b3 >> 6) & 0x03; // 3 = Mono
+    const channelMode = (b3 >> 6) & 0x03;
 
     if (
       versionBits === 1 ||
@@ -337,7 +328,6 @@ function parseMpegAudioFrames(mp3Buffer: Buffer): ParsedMpegFrame[] {
       break;
     }
 
-    // Kiểm tra frame metadata Xing/Info/VBRI ở đầu luồng (không chứa âm thanh)
     let isInfoFrame = false;
     if (frames.length === 0 && layerBits === 1) {
       const sideInfoLen =
@@ -634,7 +624,7 @@ async function synthesizeEdgeTtsChunk(
 }
 
 /* ------------------------------------------------------------------ */
-/* Tải ảnh đề gốc cho Gemini Vision (inlineData)                       */
+/* Chuẩn bị ảnh gốc hoặc ảnh canvas có nét vẽ GV cho Gemini Vision     */
 /* ------------------------------------------------------------------ */
 
 const MAX_VISION_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -649,22 +639,44 @@ function inferImageMimeType(url: string, contentTypeHeader?: string | null): str
   return "image/jpeg";
 }
 
+function parseInlineBase64Image(
+  raw?: string
+): { inlineData: { mimeType: string; data: string } } | null {
+  const clean = String(raw || "").trim();
+  if (!clean) return null;
+
+  const dataMatch = clean.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/);
+  if (dataMatch) {
+    const b64 = dataMatch[2].trim();
+    if (b64.length > MAX_VISION_IMAGE_BYTES * 1.4) return null;
+    return {
+      inlineData: {
+        mimeType: dataMatch[1].toLowerCase(),
+        data: b64
+      }
+    };
+  }
+
+  // Hỗ trợ chuỗi base64 thuần không có tiền tố data URI
+  if (/^[A-Za-z0-9+/=\s]+$/.test(clean) && clean.length > 64 && clean.length <= MAX_VISION_IMAGE_BYTES * 1.4) {
+    return {
+      inlineData: {
+        mimeType: "image/jpeg",
+        data: clean.replace(/\s+/g, "")
+      }
+    };
+  }
+  return null;
+}
+
 async function fetchImageAsInlinePart(
   imageUrl?: string
 ): Promise<{ inlineData: { mimeType: string; data: string } } | null> {
   const clean = String(imageUrl || "").trim();
   if (!clean) return null;
 
-  // Hỗ trợ trực tiếp ảnh dạng data URI
-  const dataMatch = clean.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/);
-  if (dataMatch) {
-    return {
-      inlineData: {
-        mimeType: dataMatch[1].toLowerCase(),
-        data: dataMatch[2].trim()
-      }
-    };
-  }
+  const inline = parseInlineBase64Image(clean);
+  if (inline) return inline;
 
   if (!/^https?:\/\//i.test(clean)) return null;
 
@@ -696,7 +708,7 @@ async function fetchImageAsInlinePart(
 }
 
 /* ------------------------------------------------------------------ */
-/* Schema & Prompt Gemini 3.5 Flash Lite (Vision + Prompt Highlights)  */
+/* Schema & Prompt Gemini 3.5 Flash Lite (Vision + Teacher Vector)     */
 /* ------------------------------------------------------------------ */
 
 const LESSON_RESPONSE_SCHEMA = {
@@ -726,18 +738,9 @@ const LESSON_RESPONSE_SCHEMA = {
             items: {
               type: Type.OBJECT,
               properties: {
-                xPercent: {
-                  type: Type.NUMBER,
-                  description: "Tọa độ ngang trên ảnh gốc theo phần trăm (0 đến 100)."
-                },
-                yPercent: {
-                  type: Type.NUMBER,
-                  description: "Tọa độ dọc trên ảnh gốc theo phần trăm (0 đến 100)."
-                },
-                label: {
-                  type: Type.STRING,
-                  description: "Nhãn chú thích ngắn gọn (tối đa 5 từ, có thể dùng $...$), VD: TCĐ: $x = -1$."
-                },
+                xPercent: { type: Type.NUMBER },
+                yPercent: { type: Type.NUMBER },
+                label: { type: Type.STRING },
                 color: {
                   type: Type.STRING,
                   enum: ["blue", "red"]
@@ -781,7 +784,7 @@ Nhiệm vụ của bạn là biên kịch bài giảng bảng trắng tương t�
 QUY TẮC BẮT BUỘC:
 1. ĐI THẲNG VÀO BÀI — CẤM CHÀO HỎI DÀI DÒNG:
    - TUYỆT ĐỐI KHÔNG mở đầu bằng "Thầy chào các em", "Chào các em", "Các em quan sát lên đề bài", hay "Hôm nay thầy sẽ hướng dẫn...".
-   - Câu đầu tiên của Bước 0 phải đi thẳng vào việc phân tích dữ kiện giả thiết và câu hỏi trọng tâm (VD: "Đề bài hỏi giá trị cực tiểu, tức là tìm tung độ i cực tiểu chứ không phải hoành độ ích cực tiểu.").
+   - Câu đầu tiên của Bước 0 phải đi thẳng vào phân tích dữ kiện giả thiết và câu hỏi trọng tâm (VD: "Đề bài hỏi giá trị cực tiểu, tức là tìm tung độ i cực tiểu chứ không phải hoành độ ích cực tiểu.").
    - Giọng văn giảng bài dứt khoát, tự nhiên như thầy đang viết bảng trên lớp, tuyệt đối không dùng emoji.
 2. Lời thoại đọc (speech) tối ưu cho giọng đọc AI tiếng Việt (ElevenLabs / Edge-TTS):
    - TUYỆT ĐỐI KHÔNG chứa ký hiệu LaTeX thô (\\frac, \\sqrt, ^2, $, \\cdot, \\Leftrightarrow...), KHÔNG dùng ngoặc vuông [[...]] hay dấu gạch đứng |.
@@ -789,20 +792,20 @@ QUY TẮC BẮT BUỘC:
    - TUYỆT ĐỐI không lặp từ hay lặp tên biến liền nhau (không viết "y y bằng", "x x bằng").
    - Dùng dấu phẩy (,) và dấu chấm (.) tự nhiên để giọng đọc có nhịp ngắt rõ ràng.
 3. Gạch chân giả thiết trực tiếp trên đề bài gốc (promptHighlights):
-   - Ở MỖI bước giải, điền mảng promptHighlights gồm 1 đến 3 cụm từ hoặc biểu thức trích NGUYÊN VĂN từ đề bài gốc mà bước đó đang khai thác (VD: ["giá trị cực tiểu", "$y = x^3 - 3x^2 + 2$"] hoặc ["vuông tại $B$", "$SA = 2a$"]).
+   - Ở MỖI bước giải, điền mảng promptHighlights gồm 1 đến 3 cụm từ hoặc biểu thức trích NGUYÊN VĂN từ đề bài gốc mà bước đó đang khai thác.
    - Ở Bước 0 ("Bước 0: Phân tích giả thiết"), nêu rõ mục tiêu cần tìm, cảnh báo bẫy hay sai và hướng giải tổng quát.
-4. TÔN TRỌNG 100% LỜI GIẢI GIÁO VIÊN (teacherSolution):
+4. TÔN TRỌNG 100% LỜI GIẢI & NÉT VẼ CỦA GIÁO VIÊN:
    - Nếu có teacherSolution, BẮT BUỘC giữ nguyên phương pháp giải, công thức giải nhanh và mẹo của giáo viên.
-   - Chỉ chia thành 4 đến 6 bước mạch lạc và giải thích rõ "Tại sao" ở từng bước biến đổi, không tự đổi cách giải khác.
+   - Nếu ảnh gửi kèm ĐÃ CÓ CÁC NÉT VẼ CHÚ THÍCH CỦA GIÁO VIÊN (đường tiệm cận nét đứt, trục tọa độ Oxy, điểm chấm có nhãn theo từng bước [B0], [B1]...):
+     + BẮT BUỘC viết lời giảng khớp 100% với đúng các đường tiệm cận, gốc tọa độ Oxy và tọa độ điểm giáo viên vừa vẽ, đồng bộ đúng số thứ tự bước (stepIndex) mà giáo viên gắn nhãn.
+     + Để imagePins = [] để không vẽ đè lên nét vector giáo viên đã đặt, và viết diagramNote ngắn gọn tương ứng từng bước.
    - Ở bước cuối cùng chốt đáp án, đặt penAction = { type: "box", target: "board", color: "#DC2626" }.
 5. Công thức trên bảng (boardLatex):
    - MỌI biểu thức toán học, biến số, phương trình, phân số, giới hạn trong boardLatex BẮT BUỘC bọc trong $...$ hoặc $$...$$.
-   - Chia mỗi ý tính toán thành từng dòng rõ ràng (ngăn cách bằng xuống dòng \\n) để hiệu ứng viết tay từng dòng đẹp mắt và dễ theo dõi.
+   - Chia mỗi ý tính toán thành từng dòng rõ ràng (ngăn cách bằng \\n) để hiệu ứng viết tay từng dòng mượt mà.
 6. GIỮ 100% ẢNH GỐC CỦA ĐỀ THI — KHÔNG VẼ LẠI SVG:
    - TUYỆT ĐỐI KHÔNG tự bịa tọa độ vẽ lại hình SVG.
-   - Nếu câu hỏi có ảnh đề gốc được gửi kèm: hãy quan sát thật kỹ bức ảnh bằng thị giác (Vision), xác định chính xác tọa độ phần trăm (xPercent: 0..100 từ trái sang phải, yPercent: 0..100 từ trên xuống dưới) của các chi tiết quan trọng đang nhắc tới ở mỗi bước (đường tiệm cận, điểm cực trị, giao điểm trục, chân đường cao, góc vuông...) và trả về trong mảng imagePins (mỗi bước 0 đến 3 ghim thật chính xác, nhãn ngắn gọn tối đa 5 từ, color: "red" cho điểm nhấn chính hoặc "blue" cho tham chiếu).
-   - Kết hợp viết diagramNote ngắn gọn (8–14 từ, dùng $...$) phía dưới ảnh khi bước đó liên quan tới hình vẽ.
-   - Nếu câu hỏi KHÔNG có ảnh gốc: để imagePins = [] và không tạo diagramNote dư thừa.`;
+   - Nếu có ảnh gốc KHÔNG có nét vẽ giáo viên: chỉ trả về imagePins thật chắc chắn (0–2 ghim/bước) và diagramNote ngắn gọn; nếu không có ảnh thì để imagePins = [].`;
 
 interface GenerateAiLessonRequest {
   mode?: "full" | "tts_only";
@@ -815,6 +818,10 @@ interface GenerateAiLessonRequest {
   correctAnswer?: string;
   teacherSolution?: string;
   imageUrl?: string;
+  /** Ảnh tạm thời render từ canvas gồm ảnh đề gốc + nét vẽ vector giáo viên (KHÔNG lưu Storage). */
+  annotatedImageBase64?: string;
+  /** Danh sách nét vẽ chú thích vector chuẩn hóa 0–100% của giáo viên. */
+  annotations?: TeacherAnnotationItem[];
   voiceName?: string;
   existingLesson?: AiQuestionLesson;
 }
@@ -825,9 +832,6 @@ function sanitizeIdPart(raw: string): string {
     .slice(0, 64);
 }
 
-/**
- * Giữ nguyên 100% ảnh gốc từ đề thi (không cho AI tự bịa nét vẽ SVG).
- */
 function normalizeDiagram(imageUrl?: string): AiQuestionDiagram {
   const cleanImage = String(imageUrl || "").trim();
   if (cleanImage) {
@@ -857,8 +861,8 @@ function normalizePromptHighlights(raw: any): string[] | undefined {
   return out.length > 0 ? out : undefined;
 }
 
-function normalizeImagePins(raw: any, hasImage: boolean): AiImagePin[] | undefined {
-  if (!hasImage || !Array.isArray(raw)) return undefined;
+function normalizeImagePins(raw: any, allowPins: boolean): AiImagePin[] | undefined {
+  if (!allowPins || !Array.isArray(raw)) return undefined;
   const out: AiImagePin[] = [];
   for (const item of raw) {
     if (!item || typeof item !== "object") continue;
@@ -875,6 +879,69 @@ function normalizeImagePins(raw: any, hasImage: boolean): AiImagePin[] | undefin
     if (out.length >= 4) break;
   }
   return out.length > 0 ? out : undefined;
+}
+
+function normalizeTeacherAnnotations(raw: any): TeacherAnnotationItem[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const allowedKinds = new Set(["dashed_line", "solid_line", "axes", "pin"]);
+  const allowedColors = new Set(["red", "blue", "slate"]);
+  const clampPct = (v: number) => Math.min(100, Math.max(0, Math.round(v * 10) / 10));
+
+  const out: TeacherAnnotationItem[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== "object" || !allowedKinds.has(item.kind)) continue;
+    const x1 = Number(item.x1);
+    const y1 = Number(item.y1);
+    if (!Number.isFinite(x1) || !Number.isFinite(y1)) continue;
+
+    const ann: TeacherAnnotationItem = {
+      id: String(item.id || `ann-${i}-${Date.now()}`).slice(0, 64),
+      stepIndex: Math.max(0, Math.floor(Number(item.stepIndex) || 0)),
+      kind: item.kind as TeacherAnnotationItem["kind"],
+      x1: clampPct(x1),
+      y1: clampPct(y1),
+      color: allowedColors.has(item.color) ? (item.color as TeacherAnnotationItem["color"]) : "red"
+    };
+
+    if (item.kind === "dashed_line" || item.kind === "solid_line") {
+      const x2 = Number(item.x2);
+      const y2 = Number(item.y2);
+      if (!Number.isFinite(x2) || !Number.isFinite(y2)) continue;
+      ann.x2 = clampPct(x2);
+      ann.y2 = clampPct(y2);
+    }
+
+    if (typeof item.label === "string" && item.label.trim()) {
+      ann.label = item.label.trim().slice(0, 64);
+    }
+
+    out.push(ann);
+    if (out.length >= 40) break;
+  }
+
+  return out.length > 0 ? out : undefined;
+}
+
+function formatTeacherAnnotationsForPrompt(annotations: TeacherAnnotationItem[]): string {
+  const kindLabel: Record<TeacherAnnotationItem["kind"], string> = {
+    dashed_line: "Đường nét đứt (tiệm cận / đường gióng)",
+    solid_line: "Đoạn thẳng nét liền",
+    axes: "Hệ trục tọa độ Oxy",
+    pin: "Điểm đánh dấu"
+  };
+  const colorLabel: Record<TeacherAnnotationItem["color"], string> = {
+    red: "đỏ",
+    blue: "xanh dương",
+    slate: "đen than"
+  };
+
+  return annotations
+    .map((a) => {
+      const lbl = a.label ? ` — nhãn: "${a.label}"` : "";
+      return `- Bước ${a.stepIndex}: ${kindLabel[a.kind]} (màu ${colorLabel[a.color]}, vị trí ${a.x1}%, ${a.y1}%)${lbl}`;
+    })
+    .join("\n");
 }
 
 function normalizePenAction(raw: any, stepIndex: number): AiPenAction | undefined {
@@ -895,8 +962,8 @@ function normalizePenAction(raw: any, stepIndex: number): AiPenAction | undefine
 }
 
 /**
- * Thử thu âm toàn bộ các bước bằng một nhà cung cấp duy nhất để giữ đồng nhất
- * chất giọng và thông số codec MP3 (sample rate + bitrate) trên toàn bộ câu hỏi.
+ * Thu âm toàn bộ các bước bằng 1 nhà cung cấp đồng nhất (ElevenLabs hoặc Edge-TTS)
+ * để đảm bảo đồng nhất chất giọng + sample rate / bitrate trên toàn bộ file MP3 ghép.
  */
 async function synthesizeAllStepsWithProvider(params: {
   speeches: string[];
@@ -942,20 +1009,13 @@ async function synthesizeAllStepsWithProvider(params: {
   return { chunks, stepDurationsMs };
 }
 
-/**
- * Dùng chung cho cả mode="full" và mode="tts_only":
- * 1. Ưu tiên thu âm giọng clone giáo viên qua ElevenLabs (`eleven_flash_v2_5`, `mp3_22050_32`).
- * 2. Nếu chưa có key hoặc hết quota / lỗi ElevenLabs -> tự động fallback Edge-TTS (`vi-VN-NamMinhNeural`).
- * 3. Đo thời lượng chính xác từng MPEG Audio Frame + đệm 380ms để tuyệt đối không cắt ngang giọng đọc.
- * 4. Ghép thành 1 file `.mp3` duy nhất và upload lên Supabase Storage bucket `"exam-media"`.
- */
 async function synthesizeStepsAndUploadAudio(params: {
   examId: string;
   questionId: string;
   questionLabel: string;
   edgeVoiceName: string;
   rawSteps: any[];
-  hasBaseImage: boolean;
+  allowAiImagePins: boolean;
   preserveSpeechRaw?: boolean;
 }): Promise<{
   steps: AiLessonStep[];
@@ -970,7 +1030,7 @@ async function synthesizeStepsAndUploadAudio(params: {
     questionLabel,
     edgeVoiceName,
     rawSteps,
-    hasBaseImage,
+    allowAiImagePins,
     preserveSpeechRaw
   } = params;
 
@@ -986,7 +1046,6 @@ async function synthesizeStepsAndUploadAudio(params: {
   let ttsProvider: "elevenlabs" | "edge_tts" | "none" = "none";
   let usedVoiceName = edgeVoiceName;
 
-  // 1. Ưu tiên ElevenLabs giọng clone giáo viên
   if (elevenLabsApiKey && elevenLabsVoiceId) {
     try {
       const result = await synthesizeAllStepsWithProvider({
@@ -1008,7 +1067,6 @@ async function synthesizeStepsAndUploadAudio(params: {
     }
   }
 
-  // 2. Fallback tự động sang Microsoft Edge-TTS (`vi-VN-NamMinhNeural`)
   if (ttsProvider === "none") {
     try {
       const result = await synthesizeAllStepsWithProvider({
@@ -1054,7 +1112,7 @@ async function synthesizeStepsAndUploadAudio(params: {
       boardLatex: String(st?.boardLatex || "").trim(),
       speech: preserveSpeechRaw ? rawSpeech : ttsSpeech,
       promptHighlights: normalizePromptHighlights(st?.promptHighlights),
-      imagePins: normalizeImagePins(st?.imagePins, hasBaseImage),
+      imagePins: normalizeImagePins(st?.imagePins, allowAiImagePins),
       diagramNote,
       highlightDiagramIds: Array.isArray(st?.highlightDiagramIds)
         ? st.highlightDiagramIds.map((x: any) => String(x)).filter(Boolean)
@@ -1157,7 +1215,11 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const teacherAnnotations = normalizeTeacherAnnotations(
+        body.annotations ?? existingLesson.annotations
+      );
       const hasBaseImage = Boolean(existingLesson.diagram?.baseImageUrl);
+
       const { steps, totalDurationMs, audioUrl, usedVoiceName, ttsProvider } =
         await synthesizeStepsAndUploadAudio({
           examId,
@@ -1165,7 +1227,7 @@ export async function POST(req: NextRequest) {
           questionLabel,
           edgeVoiceName,
           rawSteps: existingLesson.steps,
-          hasBaseImage,
+          allowAiImagePins: hasBaseImage && !teacherAnnotations,
           preserveSpeechRaw: true
         });
 
@@ -1178,6 +1240,7 @@ export async function POST(req: NextRequest) {
         ttsProvider,
         audioUrl,
         totalDurationMs,
+        annotations: teacherAnnotations,
         steps,
         updatedAt: new Date().toISOString()
       };
@@ -1197,6 +1260,7 @@ export async function POST(req: NextRequest) {
     const correctAnswer = body.correctAnswer ? String(body.correctAnswer).trim() : undefined;
     const teacherSolution = body.teacherSolution ? String(body.teacherSolution).trim() : undefined;
     const imageUrl = body.imageUrl ? String(body.imageUrl).trim() : undefined;
+    const teacherAnnotations = normalizeTeacherAnnotations(body.annotations);
     const edgeVoiceName = String(body.voiceName || DEFAULT_EDGE_VOICE).trim() || DEFAULT_EDGE_VOICE;
 
     if (!examId || !questionId || !promptHtml) {
@@ -1216,34 +1280,53 @@ export async function POST(req: NextRequest) {
 
     const ai = new GoogleGenAI({ apiKey: geminiApiKey });
 
-    // Nếu câu hỏi có ảnh đề gốc -> tải ảnh gửi kèm Gemini Vision để đặt ghim tọa độ chính xác
-    const visionImagePart = imageUrl ? await fetchImageAsInlinePart(imageUrl) : null;
+    // Ưu tiên ảnh tạm canvas đã vẽ nét của giáo viên (không lưu Storage); nếu không có thì tải ảnh đề gốc
+    const annotatedCanvasPart = parseInlineBase64Image(body.annotatedImageBase64);
+    const visionImagePart =
+      annotatedCanvasPart || (imageUrl ? await fetchImageAsInlinePart(imageUrl) : null);
 
     const optionsBlock =
       options.length > 0
         ? options.map((o) => `${o.key}. ${o.textHtml}`).join("\n")
         : "(Không có phương án trắc nghiệm)";
 
+    const hasTeacherAnnotations = Boolean(teacherAnnotations && teacherAnnotations.length > 0);
+    const maxAnnotatedStep = hasTeacherAnnotations
+      ? Math.max(...(teacherAnnotations as TeacherAnnotationItem[]).map((a) => a.stepIndex))
+      : 0;
+    const minStepsTarget = Math.min(6, Math.max(4, maxAnnotatedStep + 1));
+
+    const imageInstruction = hasTeacherAnnotations
+      ? [
+          annotatedCanvasPart
+            ? "Ảnh đính kèm ĐÃ BAO GỒM CÁC NÉT VẼ CHÚ THÍCH VECTOR DO GIÁO VIÊN ĐẶT TRỰC TIẾP TRÊN ẢNH ĐỀ GỐC."
+            : "Giáo viên đã gắn các nét vẽ chú thích vector lên ảnh đề gốc.",
+          "DANH SÁCH NÉT VẼ CỦA GIÁO VIÊN (BẮT BUỘC GIẢNG KHỚP 100%):",
+          formatTeacherAnnotationsForPrompt(teacherAnnotations as TeacherAnnotationItem[]),
+          `Hãy biên kịch ít nhất ${minStepsTarget} bước (từ Bước 0 đến Bước ${minStepsTarget - 1}) sao cho mỗi bước nhắc đúng các đường tiệm cận / hệ trục Oxy / điểm mà giáo viên đã gắn cho bước đó. Để imagePins=[] (không tạo ghim đè lên nét vẽ giáo viên).`
+        ].join("\n")
+      : imageUrl
+        ? visionImagePart
+          ? "Ảnh gốc đề thi: ĐÃ ĐÍNH KÈM TRONG MESSAGE NÀY. Hãy đọc kỹ hình ảnh, có thể đặt 0-2 imagePins (xPercent, yPercent 0..100) thật chính xác và viết diagramNote ngắn gọn. TUYỆT ĐỐI không vẽ lại SVG."
+          : `Ảnh gốc đề thi (${imageUrl}): Không tải được ảnh, hãy để imagePins=[] và chỉ viết diagramNote ngắn gọn.`
+        : "Ảnh gốc đề thi: Không có (để imagePins=[]).";
+
     const userPrompt = [
       `THÔNG TIN CÂU HỎI (${questionLabel}):`,
       `Đề bài gốc: ${promptHtml}`,
       `Các phương án:\n${optionsBlock}`,
       correctAnswer ? `Đáp án đúng: ${correctAnswer}` : "Đáp án đúng: (tự xác định chính xác)",
-      imageUrl
-        ? visionImagePart
-          ? "Ảnh gốc đề thi: ĐÃ ĐÍNH KÈM TRONG MESSAGE NÀY. Hãy đọc kỹ hình ảnh và trả về tọa độ imagePins (xPercent, yPercent 0..100, label ngắn gọn, color red/blue) + diagramNote cho các bước liên quan. TUYỆT ĐỐI không vẽ lại SVG."
-          : `Ảnh gốc đề thi (${imageUrl}): Không tải được ảnh để đọc tọa độ, hãy để imagePins=[] và chỉ viết diagramNote ngắn gọn.`
-        : "Ảnh gốc đề thi: Không có (để imagePins=[]).",
+      imageInstruction,
       teacherSolution
         ? `LỜI GIẢI & MẸO CỦA GIÁO VIÊN (BẮT BUỘC BÁM SÁT 100%):\n${teacherSolution}`
         : "Lời giải giáo viên: Chưa có, hãy giải theo phương pháp chuẩn sách giáo khoa THPT dễ hiểu nhất.",
       "",
-      "Hãy xuất JSON gồm topicTag và 4 đến 6 steps. KHÔNG chào hỏi ở đầu câu, vào thẳng phân tích giả thiết, điền đầy đủ promptHighlights nguyên văn từ đề bài ở mỗi bước và phiên âm speech chuẩn tiếng Việt tự nhiên."
+      `Hãy xuất JSON gồm topicTag và ${minStepsTarget} đến 6 steps. KHÔNG chào hỏi ở đầu câu, vào thẳng phân tích giả thiết, điền đầy đủ promptHighlights nguyên văn từ đề bài ở mỗi bước và phiên âm speech chuẩn tiếng Việt tự nhiên.`
     ].join("\n\n");
 
-    const contentParts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
-      { text: userPrompt }
-    ];
+    const contentParts: Array<
+      { text: string } | { inlineData: { mimeType: string; data: string } }
+    > = [{ text: userPrompt }];
     if (visionImagePart) {
       contentParts.push(visionImagePart);
     }
@@ -1290,7 +1373,7 @@ export async function POST(req: NextRequest) {
         questionLabel,
         edgeVoiceName,
         rawSteps,
-        hasBaseImage: Boolean(imageUrl && visionImagePart)
+        allowAiImagePins: Boolean(imageUrl && visionImagePart && !hasTeacherAnnotations)
       });
 
     const lesson: AiQuestionLesson = {
@@ -1307,6 +1390,7 @@ export async function POST(req: NextRequest) {
       ttsProvider,
       totalDurationMs,
       diagram: normalizeDiagram(imageUrl),
+      annotations: teacherAnnotations,
       steps,
       updatedAt: new Date().toISOString()
     };
