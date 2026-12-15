@@ -3,7 +3,6 @@ import crypto from "crypto";
 import { GoogleGenAI, Type } from "@google/genai";
 import { createClient } from "@supabase/supabase-js";
 import type {
-  AiDiagramElement,
   AiInkColor,
   AiLessonStep,
   AiPenAction,
@@ -18,15 +17,102 @@ interface StatementVerdict {
   isTrue: boolean;
 }
 
-type StudioDiagramElement = Omit<AiDiagramElement, "kind"> & {
-  kind: AiDiagramElement["kind"] | "arrow" | "polyline";
-  /** Danh sách cặp tọa độ cho kind="polyline", VD: "60,200 180,120 260,150". */
-  points?: string;
+type MathSceneColor = "slate" | "blue" | "red";
+
+interface Space3DPoint {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  z: number;
+  stepIndex: number;
+  color?: MathSceneColor;
+  dropToOxy?: boolean;
+  heightLabel?: string;
+}
+
+interface Space3DSegment {
+  fromId: string;
+  toId: string;
+  stepIndex: number;
+  dashed?: boolean;
+  arrow?: boolean;
+  color?: MathSceneColor;
+  label?: string;
+}
+
+interface Space3DScene {
+  mode: "space_3d";
+  showAxes: boolean;
+  xLabel?: string;
+  yLabel?: string;
+  zLabel?: string;
+  showOxyPlane?: boolean;
+  points: Space3DPoint[];
+  segments: Space3DSegment[];
+}
+
+interface Function2DVerticalAsymptote {
+  x: number;
+  label: string;
+  stepIndex: number;
+  color?: "red" | "blue";
+}
+
+interface Function2DHorizontalAsymptote {
+  y: number;
+  label: string;
+  stepIndex: number;
+  color?: "red" | "blue";
+}
+
+interface Function2DKeyPoint {
+  x: number;
+  y: number;
+  label: string;
+  stepIndex: number;
+  dashedGuides?: boolean;
+}
+
+interface Function2DScene {
+  mode: "function_2d";
+  expression: string;
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
+  verticalAsymptotes?: Function2DVerticalAsymptote[];
+  horizontalAsymptotes?: Function2DHorizontalAsymptote[];
+  keyPoints?: Function2DKeyPoint[];
+}
+
+interface DetectedVertexBox {
+  label: string;
+  /** Native Gemini Vision bounding box `[ymin, xmin, ymax, xmax]` trên thang 0–1000. */
+  box2d: [number, number, number, number];
+}
+
+interface ImageScanScene {
+  mode: "image_scan";
+  detectedVertices: DetectedVertexBox[];
+}
+
+type MathScene = Space3DScene | Function2DScene | ImageScanScene;
+
+type StudioQuestionDiagram = AiQuestionDiagram & {
+  mathScene?: MathScene;
 };
 
 type StudioLessonStep = AiLessonStep & {
   /** Kết luận Đúng/Sai cho từng mệnh đề (a, b, c, d) ở dạng trắc nghiệm Đúng/Sai. */
   statementVerdicts?: StatementVerdict[];
+  /** Danh sách tên đỉnh/nhãn cần chiếu sáng trên ảnh gốc (dùng cho mode = "image_scan"). */
+  highlightLabels?: string[];
+};
+
+type StudioQuestionLesson = AiQuestionLesson & {
+  diagram?: StudioQuestionDiagram;
+  mathScene?: MathScene;
 };
 
 export const runtime = "nodejs";
@@ -832,7 +918,7 @@ async function fetchImageAsInlinePart(
 }
 
 /* ------------------------------------------------------------------ */
-/* Schema & Prompt Gemini 3.5 Flash Lite (Studio 16:9 + Sơ đồ SVG)     */
+/* Schema & Prompt Gemini 3.5 Flash Lite (AI Xuất Toán + Engine Vẽ)    */
 /* ------------------------------------------------------------------ */
 
 const LESSON_RESPONSE_SCHEMA = {
@@ -841,62 +927,152 @@ const LESSON_RESPONSE_SCHEMA = {
     topicTag: {
       type: Type.STRING,
       description:
-        "Chuyên đề ngắn gọn (2-5 từ), VD: Tọa độ không gian Oxyz, Cực trị hàm số, Tiệm cận đồ thị, Xác suất có điều kiện."
+        "Chuyên đề ngắn gọn (2-5 từ), VD: Tọa độ không gian Oxyz, Cực trị hàm số, Tiệm cận đồ thị, Thể tích khối chóp."
     },
-    visualElements: {
-      type: Type.ARRAY,
+    mathScene: {
+      type: Type.OBJECT,
       description:
-        "Sơ đồ vector SVG minh họa động (viewBox 0 0 360 280) tự dựng theo từng bước drawAtStep KHI VÀ CHỈ KHI câu hỏi CHƯA CÓ ảnh gốc (imageUrl rỗng). Nếu câu đã có ảnh gốc, BẮT BUỘC trả mảng rỗng [].",
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          id: {
-            type: Type.STRING,
-            description: "Mã định danh duy nhất ngắn gọn (VD: axis-ox, pt-a, drop-a, vec-ab, lbl-a)."
-          },
-          kind: {
-            type: Type.STRING,
-            enum: ["arrow", "line", "path", "polyline", "circle", "point", "label"],
-            description:
-              "Loại phần tử SVG: arrow (trục tọa độ/vectơ có mũi tên tại x2,y2), line (đoạn thẳng/đường gióng), path (đường cong/đa giác), polyline (đường gấp khúc), circle (đường tròn), point (chấm điểm), label (nhãn chữ thuần không chứa $)."
-          },
-          x1: { type: Type.NUMBER, description: "Hoành độ đầu cho line/arrow (8..352)." },
-          y1: { type: Type.NUMBER, description: "Tung độ đầu cho line/arrow (12..272)." },
-          x2: { type: Type.NUMBER, description: "Hoành độ cuối cho line/arrow (8..352)." },
-          y2: { type: Type.NUMBER, description: "Tung độ cuối cho line/arrow (12..272)." },
-          d: { type: Type.STRING, description: "Thuộc tính d của SVG path (cho kind=path)." },
-          points: {
-            type: Type.STRING,
-            description: "Danh sách điểm 'x1,y1 x2,y2 ...' cho kind=polyline."
-          },
-          cx: { type: Type.NUMBER, description: "Hoành độ tâm cho point/circle (8..352)." },
-          cy: { type: Type.NUMBER, description: "Tung độ tâm cho point/circle (12..272)." },
-          r: { type: Type.NUMBER, description: "Bán kính cho point (3.5) hoặc circle." },
-          x: { type: Type.NUMBER, description: "Hoành độ đặt chữ cho kind=label (12..340)." },
-          y: { type: Type.NUMBER, description: "Tung độ đặt chữ cho kind=label (16..268)." },
-          text: {
-            type: Type.STRING,
-            description:
-              "Nội dung nhãn ngắn gọn bằng chữ thuần (KHÔNG dùng $ LaTeX), VD: Đông (x), Bắc (y), Cao độ (z), O, A(20; 10; 0,9), h = 0,9, t = ?."
-          },
-          stroke: {
-            type: Type.STRING,
-            description: "Màu nét hex: #334155 (trục), #1E293B (hình chính), #64748B (đường gióng đứt), #1D4ED8 (nhấn xanh), #DC2626 (nhấn đỏ)."
-          },
-          strokeWidth: { type: Type.NUMBER, description: "Độ dày nét 1.1 đến 2.2." },
-          dashed: { type: Type.BOOLEAN, description: "true cho đường gióng nét đứt, cạnh khuất, tiệm cận." },
-          dashArray: { type: Type.STRING, description: "Mẫu nét đứt, VD: '4 3' hoặc '3 3'." },
-          fill: {
-            type: Type.STRING,
-            description: "Màu tô cho point/label hoặc vùng mờ rgba(29,78,216,0.12) cho đa giác."
-          },
-          drawAtStep: {
-            type: Type.INTEGER,
-            description: "Chỉ số bước stepIndex (0, 1, 2, ...) mà nét vẽ này bắt đầu hiện lên đồng bộ giọng giảng."
+        "Dữ liệu hình học thuần toán học để Engine dựng hình chính xác tuyệt đối (KHÔNG tự đoán tọa độ pixel SVG). Chọn đúng 1 trong 4 mode: space_3d, function_2d, image_scan hoặc none.",
+      properties: {
+        mode: {
+          type: Type.STRING,
+          enum: ["none", "space_3d", "function_2d", "image_scan"],
+          description:
+            "space_3d: Hình học không gian Oxyz / chóp / tứ diện / thực tế Đông-Tây-Nam-Bắc (khi chưa có ảnh); function_2d: Đồ thị hàm số & tiệm cận / cực trị; image_scan: Đề đã có ảnh hình học gốc cần scan box_2d các nhãn đỉnh; none: Câu thuần đại số không cần hình."
+        },
+        // --- Chế độ A: space_3d ---
+        showAxes: {
+          type: Type.BOOLEAN,
+          description: "Dành cho space_3d: true để hiện hệ trục Oxyz có mũi tên."
+        },
+        xLabel: {
+          type: Type.STRING,
+          description: "Nhãn trục Ox (VD: 'Đông (x)' hoặc 'x')."
+        },
+        yLabel: {
+          type: Type.STRING,
+          description: "Nhãn trục Oy (VD: 'Bắc (y)' hoặc 'y')."
+        },
+        zLabel: {
+          type: Type.STRING,
+          description: "Nhãn trục Oz (VD: 'Cao độ (z)' hoặc 'z')."
+        },
+        showOxyPlane: {
+          type: Type.BOOLEAN,
+          description: "true để tô mặt phẳng đáy (Oxy) màu xanh nhạt khi có hình chiếu xuống mặt đất/(Oxy)."
+        },
+        points: {
+          type: Type.ARRAY,
+          description: "Dành cho space_3d: danh sách các điểm với tọa độ 3D THẬT (x, y, z).",
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              id: { type: Type.STRING, description: "Mã điểm duy nhất (VD: A, B, C, S, I, G)." },
+              label: { type: Type.STRING, description: "Nhãn hiển thị ngắn gọn (VD: 'A(20; 10; 0,9)' hoặc 'S')." },
+              x: { type: Type.NUMBER },
+              y: { type: Type.NUMBER },
+              z: { type: Type.NUMBER },
+              stepIndex: { type: Type.INTEGER, description: "Bước bắt đầu xuất hiện (0, 1, 2...)." },
+              color: { type: Type.STRING, enum: ["slate", "blue", "red"] },
+              dropToOxy: {
+                type: Type.BOOLEAN,
+                description: "true để tự vẽ đường gióng nét đứt vuông góc từ (x,y,z) xuống hình chiếu (x,y,0) kèm ký hiệu góc vuông."
+              },
+              heightLabel: {
+                type: Type.STRING,
+                description: "Nhãn cao độ ngắn gọn đặt cạnh đường gióng (VD: 'h = 0,9' hoặc 'h = 2a')."
+              }
+            },
+            required: ["id", "label", "x", "y", "z", "stepIndex"]
           }
         },
-        required: ["id", "kind", "drawAtStep"]
-      }
+        segments: {
+          type: Type.ARRAY,
+          description: "Dành cho space_3d: các cạnh nối, đường cao nét đứt, hoặc vectơ chuyển động giữa 2 id điểm (có thể dùng 'O' cho gốc tọa độ khi showAxes=true).",
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              fromId: { type: Type.STRING },
+              toId: { type: Type.STRING },
+              stepIndex: { type: Type.INTEGER },
+              dashed: { type: Type.BOOLEAN },
+              arrow: { type: Type.BOOLEAN },
+              color: { type: Type.STRING, enum: ["slate", "blue", "red"] },
+              label: { type: Type.STRING }
+            },
+            required: ["fromId", "toId", "stepIndex"]
+          }
+        },
+        // --- Chế độ B: function_2d ---
+        expression: {
+          type: Type.STRING,
+          description:
+            "Dành cho function_2d: biểu thức JavaScript an toàn của biến x (VD: '(x - 2)/(x + 1)' hoặc 'x*x*x - 3*x*x + 2'), chỉ dùng toán tử + - * / () và Math.sin/cos/tan/sqrt/abs/log/exp/pow."
+        },
+        xMin: { type: Type.NUMBER, description: "Cận trái trục Ox (VD: -5)." },
+        xMax: { type: Type.NUMBER, description: "Cận phải trục Ox (VD: 5)." },
+        yMin: { type: Type.NUMBER, description: "Cận dưới trục Oy (VD: -5)." },
+        yMax: { type: Type.NUMBER, description: "Cận trên trục Oy (VD: 5)." },
+        verticalAsymptotes: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              x: { type: Type.NUMBER },
+              label: { type: Type.STRING, description: "VD: 'x = -1'." },
+              stepIndex: { type: Type.INTEGER },
+              color: { type: Type.STRING, enum: ["red", "blue"] }
+            },
+            required: ["x", "label", "stepIndex"]
+          }
+        },
+        horizontalAsymptotes: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              y: { type: Type.NUMBER },
+              label: { type: Type.STRING, description: "VD: 'y = 1'." },
+              stepIndex: { type: Type.INTEGER },
+              color: { type: Type.STRING, enum: ["red", "blue"] }
+            },
+            required: ["y", "label", "stepIndex"]
+          }
+        },
+        keyPoints: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              x: { type: Type.NUMBER },
+              y: { type: Type.NUMBER },
+              label: { type: Type.STRING, description: "VD: 'CĐ(0; 2)', 'CT(2; -2)', 'M(-2; 4)'." },
+              stepIndex: { type: Type.INTEGER },
+              dashedGuides: { type: Type.BOOLEAN }
+            },
+            required: ["x", "y", "label", "stepIndex"]
+          }
+        },
+        // --- Chế độ C: image_scan ---
+        detectedVertices: {
+          type: Type.ARRAY,
+          description:
+            "Dành cho image_scan (khi đề ĐÃ CÓ ảnh hình học gốc): tọa độ Native Bounding Box [ymin, xmin, ymax, xmax] thang 0-1000 của các nhãn chữ cái đỉnh có sẵn trên ảnh gốc.",
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              label: { type: Type.STRING, description: "Tên nhãn đỉnh trên ảnh gốc (VD: 'S', 'A', 'B', 'C', 'H', 'O')." },
+              box2d: {
+                type: Type.ARRAY,
+                items: { type: Type.NUMBER },
+                description: "Mảng đúng 4 số [ymin, xmin, ymax, xmax] trên thang 0 đến 1000."
+              }
+            },
+            required: ["label", "box2d"]
+          }
+        }
+      },
+      required: ["mode"]
     },
     steps: {
       type: Type.ARRAY,
@@ -907,7 +1083,7 @@ const LESSON_RESPONSE_SCHEMA = {
           boardTitle: {
             type: Type.STRING,
             description:
-              "Tiêu đề ý ngắn 3-8 từ tiếng Việt hiển thị thành đầu mục có chấm tròn đỏ trên bảng (VD: Dựng hệ trục Oxyz và vị trí xuất phát, Lập phương trình quỹ đạo, Kết luận đáp án). KHÔNG có tiền tố Bước n."
+              "Tiêu đề ý ngắn 3-8 từ tiếng Việt hiển thị thành đầu mục có chấm tròn đỏ trên bảng (KHÔNG có tiền tố Bước n)."
           },
           boardLatex: {
             type: Type.STRING,
@@ -917,7 +1093,7 @@ const LESSON_RESPONSE_SCHEMA = {
           speech: {
             type: Type.STRING,
             description:
-              "Lời thầy giảng tự nhiên, giàu hình ảnh không gian như ngồi cạnh chỉ bài, không chào hỏi, không chứa ký hiệu LaTeX thô; có thể chèn <break time=\"0.3s\"/> sau ý cần dừng nhịp cho học sinh nhìn hình."
+              "Lời thầy giảng tự nhiên, giàu dẫn dắt trực quan theo hình vẽ, không chào hỏi, không chứa ký hiệu LaTeX thô; có thể chèn <break time=\"0.3s\"/> sau ý cần dừng nhịp cho học sinh nhìn hình."
           },
           promptHighlights: {
             type: Type.ARRAY,
@@ -950,6 +1126,12 @@ const LESSON_RESPONSE_SCHEMA = {
               required: ["key", "isTrue"]
             }
           },
+          highlightLabels: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description:
+              "Dành cho mathScene.mode = 'image_scan': danh sách tên đỉnh trong detectedVertices cần chiếu sáng vòng tiêu điểm (VD: ['S', 'H'] để nối đường cao SH nét đứt, hoặc ['A', 'B', 'C'] để khoanh sáng mặt đáy)."
+          },
           inkColor: {
             type: Type.STRING,
             enum: ["black", "blue", "red"],
@@ -959,13 +1141,7 @@ const LESSON_RESPONSE_SCHEMA = {
           diagramNote: {
             type: Type.STRING,
             description:
-              "Chú thích ngắn gọn tối đa 10-14 từ (hỗ trợ $...$) đặt bên dưới ảnh gốc hoặc sơ đồ SVG minh họa."
-          },
-          highlightDiagramIds: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-            description:
-              "Danh sách id các phần tử trong visualElements cần bật sáng màu đỏ ở bước này (chỉ dùng khi câu sinh visualElements)."
+              "Chú thích ngắn gọn tối đa 10-14 từ (hỗ trợ $...$) đặt bên dưới hình vẽ minh họa."
           },
           penAction: {
             type: Type.OBJECT,
@@ -988,46 +1164,44 @@ const LESSON_RESPONSE_SCHEMA = {
       }
     }
   },
-  required: ["topicTag", "steps"]
+  required: ["topicTag", "mathScene", "steps"]
 };
 
-const SYSTEM_PROMPT = `Bạn là giáo viên Toán THPT luyện thi Tốt nghiệp & ĐGNL HSA tại Trung tâm Tâm Chí Tài (TCT), đang trực tiếp ghi hình bài giảng Video Studio 16:9: vừa giảng bằng giọng nói truyền cảm dễ hình dung, vừa ghi lời giải ngắn gọn và vẽ sơ đồ minh họa từng bước cho học sinh.
+const SYSTEM_PROMPT = `Bạn là giáo viên Toán THPT luyện thi Tốt nghiệp & ĐGNL HSA tại Trung tâm Tâm Chí Tài (TCT), đang ghi hình bài giảng Video Studio 16:9 kết hợp Engine đồ họa toán học tự động 2D/3D.
 
 QUY TẮC BẮT BUỘC:
-1. VÀO THẲNG BÀI — LỜI GIẢNG VIẾT CHO TAI NGHE, GIÀU HÌNH ẢNH KHÔNG GIAN:
-   - TUYỆT ĐỐI KHÔNG chào hỏi ("Thầy chào các em", "Chào các em", "Các em quan sát lên đề bài", "Hôm nay thầy sẽ hướng dẫn...").
-   - CẤM văn phong máy móc, đọc đánh số ("Bước một ta làm...", "Bước hai ta xét...").
-   - DỊCH KÝ HIỆU TOÁN HỌC KHÔ CỨNG THÀNH NGÔN NGỮ HÌNH ẢNH ĐỜI THƯỜNG: TUYỆT ĐỐI không đọc thô kiểu "A mở ngoặc 20 chấm phẩy 10 chấm phẩy 0,9". Phải diễn giải ý nghĩa trực quan để học sinh nhắm mắt cũng hình dung ra (VD: "Ta gắn hệ trục tọa độ Oxyz với trục Ox hướng về phía Đông, trục Oy hướng về phía Bắc, và trục Oz thẳng đứng biểu diễn độ cao so với mặt đất. Lúc đầu, thiết bị xuất phát tại điểm A cách gốc 20 đơn vị về phía Đông, 10 đơn vị về phía Bắc, và ở độ cao 0 phẩy 9...").
-   - Giải thích rõ lý do của từng phép tính thay vì chỉ đọc đáp số.
+1. TÁCH BIỆT "AI XUẤT TOÁN HỌC" VÀ "ENGINE VẼ CHÍNH XÁC" (trường mathScene):
+   Bạn KHÔNG BAO GIỜ tự đoán tọa độ pixel SVG. Thay vào đó, xuất dữ liệu toán học chính xác vào mathScene theo đúng 1 trong 3 chế độ sau (hoặc mode="none" nếu câu thuần đại số không cần hình):
+   - CHẾ ĐỘ A — mode = "space_3d" (Khi đề CHƯA CÓ ảnh gốc và thuộc Hình học không gian Oxyz, Tứ diện/Chóp, hoặc Bài toán thực tế Đông – Tây – Nam – Bắc, cao độ, vận tốc):
+     * Xuất tọa độ 3D THẬT (x, y, z) vào points và các đoạn nối vào segments. Engine sẽ tự động chiếu trục đo 3D -> 2D (u = y - 0.48x, v = z - 0.34x), tự động căn khung và vẽ góc vuông.
+     * Bật showAxes=true cho bài Oxyz/thực tế, đặt rõ xLabel (VD "Đông (x)"), yLabel (VD "Bắc (y)"), zLabel (VD "Cao độ (z)"), bật showOxyPlane=true nếu có hình chiếu xuống mặt đất/(Oxy).
+     * Với điểm có độ cao so với (Oxy), đặt dropToOxy=true và heightLabel ngắn gọn (VD "h = 0,9" hoặc "h = 2a").
+     * Với hình chóp/tứ diện, gán tọa độ 3D hợp lý (VD đáy nằm trên z=0, đỉnh S có z>0) và liệt kê ĐẦY ĐỦ tất cả các cạnh (cạnh khuất đặt dashed=true), đường cao đặt dashed=true, vectơ chuyển động đặt arrow=true.
+     * Phân bổ stepIndex (0, 1, 2...) cho từng điểm và đoạn để hình hiện lên khớp tuyệt đối nhịp lời giảng.
+   - CHẾ ĐỘ B — mode = "function_2d" (Khi đề là bài toán Hàm số / Đồ thị / Tiệm cận / Cực trị — kể cả khi đề chưa có ảnh HOẶC đề có ảnh đồ thị mà giáo viên chưa gắn chú thích tay):
+     * Xuất biểu thức JS thuần, chính xác vào expression (chỉ dùng biến x, toán tử + - * / () và Math.sin, Math.cos, Math.tan, Math.sqrt, Math.abs, Math.log, Math.exp, Math.pow; VD "(x - 2)/(x + 1)" hoặc "x*x*x - 3*x*x + 2").
+     * Chọn khoảng xMin, xMax, yMin, yMax hợp lý để thấy rõ toàn bộ tiệm cận, điểm cực trị và giao điểm trục tọa độ.
+     * Liệt kê chính xác verticalAsymptotes, horizontalAsymptotes và keyPoints (bật dashedGuides=true cho điểm cực trị/điểm đi qua quan trọng) với đúng stepIndex khi thầy giảng tới.
+   - CHẾ ĐỘ C — mode = "image_scan" (Khi đề ĐÃ CÓ ảnh hình học / sơ đồ gốc):
+     * Giữ nguyên ảnh gốc, KHÔNG vẽ đè hình mới.
+     * Dùng khả năng Native Bounding Box đọc tọa độ [ymin, xmin, ymax, xmax] (thang 0–1000) của các nhãn chữ cái đỉnh có sẵn trên ảnh gốc vào detectedVertices (VD: S, A, B, C, H, O).
+     * Ở mỗi bước trong steps, điền highlightLabels gồm các tên đỉnh đang phân tích (VD: ["S", "H"] để nối đường cao SH nét đứt, hoặc ["A", "B", "C"] để khoanh sáng các đỉnh mặt đáy).
+2. LỜI GIẢNG (speech) GIÀU TÍNH DẪN DẮT TRỰC QUAN CHO TAI NGHE:
+   - TUYỆT ĐỐI KHÔNG chào hỏi ("Thầy chào các em", "Chào các em", "Hôm nay thầy sẽ hướng dẫn...") và CẤM đọc đánh số máy móc ("Bước một...", "Bước hai...").
+   - Diễn giải ý nghĩa hình học tự nhiên để học sinh nhìn hình hiểu ngay (VD: "Trên hệ trục Oxyz với Ox hướng về phía Đông, Oy hướng về phía Bắc và Oz là độ cao, điểm A nằm ở độ cao 0 phẩy 9 so với mặt đất..."). KHÔNG đọc thô kiểu "A mở ngoặc 20 chấm phẩy 10 chấm phẩy 0,9".
+   - Toàn bộ speech của các bước sẽ được NỐI LIỀN MẠCH và thu âm 1 request ElevenLabs duy nhất, nên mỗi speech là 1-2 câu hoàn chỉnh kết thúc bằng dấu chấm; có thể chèn <break time="0.3s"/> sau ý quan trọng cần dừng nhịp cho học sinh quan sát hình.
+   - TUYỆT ĐỐI không chứa ký hiệu LaTeX thô, không dùng [[...]] hay |. Phiên âm chuẩn tiếng Việt: số âm "âm 0 phẩy 9", thập phân "0 phẩy 9", từ mượn ("phờ-lai-cam", "ra-đa", "ca-mê-ra", "công-ten-nơ"), đáp án D đọc là "Đê", tuyệt đối không lặp biến ("y y bằng", "i i bằng").
    - Tuyệt đối không dùng emoji.
-2. LỜI THOẠI (speech) TỐI ƯU CHO ELEVENLABS VOICE CLONE & EDGE-TTS:
-   - Toàn bộ speech của các nhịp sẽ được NỐI THÀNH MỘT BÀI NÓI LIỀN MẠCH và thu âm 1 lần duy nhất, nên mỗi speech là 1-2 câu hoàn chỉnh kết thúc bằng dấu chấm; các bước tiếp nối tự nhiên thành một mạch giảng thống nhất.
-   - Sau các ý quan trọng cần cho học sinh nhìn kịp lên hình vẽ, có thể đặt thẻ ngắt nhịp nhẹ <break time="0.3s"/> giữa hai câu (tối đa 1-2 thẻ mỗi bước).
-   - TUYỆT ĐỐI KHÔNG chứa ký hiệu LaTeX thô (\\frac, \\sqrt, ^2, $, \\cdot, \\Leftrightarrow...), KHÔNG dùng ngoặc vuông [[...]] hay dấu gạch đứng |.
-   - Phiên âm chuẩn 100% tiếng Việt: số âm đọc "âm một", "âm 0 phẩy 9"; thập phân đọc "0 phẩy 9"; phân số đọc "a phần b"; biến toán đọc "i bằng...", "ích bằng...", "ích tiến tới cộng trừ vô cùng"; đáp án D đọc "Đê" (VD: "loại B, C, Đê"); từ mượn thực tế đọc tự nhiên ("phờ-lai-cam", "ra-đa", "ca-mê-ra", "công-ten-nơ").
-   - TUYỆT ĐỐI không lặp tên biến liền nhau (không viết "y y bằng", "i i bằng", "x x bằng").
-3. TỰ ĐỘNG DỰNG SƠ ĐỒ VECTOR SVG ĐỘNG (visualElements) KHI ĐỀ CHƯA CÓ ẢNH GỐC:
-   - Nếu đề ĐÃ CÓ ảnh gốc (imageUrl có giá trị): BẮT BUỘC để visualElements là mảng rỗng [] (giữ nguyên 100% ảnh gốc + nét vẽ của giáo viên, không vẽ đè SVG lên ảnh).
-   - Nếu đề CHƯA CÓ ảnh gốc (imageUrl rỗng) và thuộc dạng Hình học không gian Oxyz, bài toán thực tế phương hướng (Đông – Tây – Nam – Bắc, cao độ, vận tốc, quãng đường), đồ thị hàm số, hình học phẳng/không gian, hoặc xác suất (sơ đồ cây): BẮT BUỘC tự động sinh mảng visualElements (viewBox "0 0 360 280") với các phần tử bật dần theo đúng drawAtStep:
-     * Mẫu chuẩn bài toán Oxyz & phương hướng thực tế (Đông - Bắc - Cao độ):
-       - drawAtStep = 0: Dựng 3 trục Oxyz dạng kind="arrow" (màu "#334155", strokeWidth 1.3) từ gốc O(110, 195): trục Ox hướng phải (110,195)->(315,205) kèm label "Đông (x)" tại (262,224); trục Oy chéo lên phải (110,195)->(208,128) kèm label "Bắc (y)" tại (196,120); trục Oz thẳng đứng (110,195)->(110,26) kèm label "Cao độ (z)" tại (120,32); gốc label "O" tại (92,206).
-       - drawAtStep = 1: Chấm điểm xuất phát A (kind="point", fill="#1D4ED8", r=3.8, VD cx=186, cy=124) và hình chiếu A' trên (Oxy) (cx=186, cy=182), vẽ đường gióng nét đứt vuông góc A->A' (kind="line", dashed=true, stroke="#64748B", strokeWidth=1.2), gắn nhãn cao độ ngắn gọn cạnh đường gióng (VD "h = 0,9" tại x=192, y=156) và nhãn tọa độ điểm A (VD "A(20; 10; 0,9)" tại x=142, y=112).
-       - drawAtStep = 2: Chấm điểm đích B (VD cx=282, cy=84), đường gióng nét đứt xuống đáy (282,168), vẽ mũi tên chuyển động A->B (kind="arrow", stroke="#DC2626", strokeWidth=1.9) và gắn nhãn yếu tố cần tìm (VD "t = ?" hoặc "AB" tại x=232, y=94), nhãn "B" tại (290,82).
-     * Mẫu hàm số / đồ thị / hình phẳng / xác suất (khi chưa có ảnh): Dùng kind="arrow" cho trục tọa độ hoặc vectơ, kind="path" / "polyline" cho đường cong/đa giác/đường gấp khúc, kind="line" (dashed=true) cho đường cao/đường gióng, kind="point" + kind="label" cho điểm đặc biệt. Mọi tọa độ nằm gọn trong x: [18..342], y: [20..264], đặt nhãn lệch khỏi nét vẽ và ngắn gọn (KHÔNG bọc $ trong text của label SVG).
-     * Gắn các id quan trọng vào highlightDiagramIds của bước tương ứng để nét/nhãn bật sáng màu đỏ đồng bộ lời giảng.
-4. KỊCH BẢN CÔ ĐỌNG 3-4 Ý VỪA KHÍT KHUNG VIDEO (boardTitle + boardLatex):
-   - Với câu trắc nghiệm 4 lựa chọn nhận biết / thông hiểu: xuất 3 ý cô đọng (mỗi ý tối đa 2-3 dòng ngắn). Với bài vận dụng, bài Oxyz thực tế hoặc câu Đúng/Sai a, b, c, d: xuất 3 đến 4 ý mạch lạc.
-   - boardTitle: tiêu đề ý ngắn 3-7 từ tiếng Việt hiển thị đầu mục chấm đỏ (KHÔNG có tiền tố "Bước n:").
-   - QUY TẮC DẤU $: CHỈ bọc CÔNG THỨC TOÁN HỌC trong $...$. TUYỆT ĐỐI KHÔNG bọc chữ tiếng Việt (TCĐ, TCN, Loại, Chọn, Mẫu số, Độ cao, Thời gian...) vào trong $...$. ĐÚNG: "TCĐ: $x = -1$", "Độ cao: $h = 0{,}9$", "$\\Rightarrow$ Chọn A." — SAI: "$TCĐ: x = -1$", "$Loại C, D$".
+3. KỊCH BẢN CÔ ĐỌNG 3-4 Ý (boardTitle + boardLatex):
+   - Trắc nghiệm 4 lựa chọn nhận biết/thông hiểu: ưu tiên 3 ý cô đọng (mỗi ý 2-3 dòng ngắn). Bài vận dụng / Oxyz thực tế / Đúng-Sai a, b, c, d: 3 đến 4 ý mạch lạc.
+   - boardTitle: tiêu đề ý ngắn 3-7 từ tiếng Việt (KHÔNG ghi tiền tố "Bước n:").
+   - QUY TẮC DẤU $: CHỈ bọc CÔNG THỨC TOÁN HỌC trong $...$. TUYỆT ĐỐI KHÔNG bọc chữ tiếng Việt (TCĐ, TCN, Loại, Chọn, Mẫu số, Độ cao...) vào trong $...$.
    - TUYỆT ĐỐI KHÔNG viết tiền tố máy móc ("Bước 0:", "Bước 1:", "Phân tích giả thiết:", "Kết luận:") trong boardLatex.
-   - Tách mỗi ý viết thành 1 dòng ngắn gọn bằng \\n (tối đa 2-3 dòng mỗi bước).
-5. HỖ TRỢ ĐẦY ĐỦ CẢ 2 DẠNG CÂU HỎI (4 LỰA CHỌN A-D VÀ ĐÚNG/SAI a-d):
-   - Dạng 4 lựa chọn (A, B, C, D): dùng crossedOptions (VD ["C", "D"]) khi loại phương án nhiễu (không bao giờ đưa đáp án đúng vào crossedOptions); để statementVerdicts rỗng [].
-   - Dạng Đúng / Sai (a, b, c, d): TUYỆT ĐỐI để crossedOptions rỗng []. Ở đúng bước thầy kết luận mệnh đề nào đúng hay sai, điền statementVerdicts (VD: [{ "key": "a", "isTrue": true }, { "key": "b", "isTrue": false }]) để huy hiệu ĐÚNG/SAI bật lên đồng bộ ngay cạnh từng mệnh đề.
-6. BA MÀU MỰC (inkColor), HIGHLIGHT ĐỀ BÀI (promptHighlights) & TÔN TRỌNG LỜI GIẢI GIÁO VIÊN:
-   - inkColor = "black" (biến đổi chính), "blue" (công thức/mẹo/định lý), "red" (kết quả quan trọng/chốt đáp án kèm penAction underline hoặc circle).
-   - promptHighlights: 1-3 cụm từ trích NGUYÊN VĂN từ đề bài gốc ở mỗi bước.
-   - Nếu có teacherSolution, BẮT BUỘC bám sát 100% phương pháp và mẹo của giáo viên. Nếu ảnh gốc có chú thích vector của giáo viên, giảng khớp 100% các nét vẽ và stepIndex đó.`;
+4. HỖ TRỢ ĐẦY ĐỦ 4 LỰA CHỌN (A, B, C, D) VÀ ĐÚNG/SAI (a, b, c, d):
+   - Dạng 4 lựa chọn: dùng crossedOptions (VD ["C", "D"]) ở bước loại đáp án nhiễu (không bao giờ đưa đáp án đúng vào crossedOptions); để statementVerdicts rỗng [].
+   - Dạng Đúng/Sai: để crossedOptions rỗng [] ở mọi bước; điền statementVerdicts ([{ key: "a", isTrue: true }, ...]) đúng vào bước chốt kết luận từng mệnh đề.
+5. TÔN TRỌNG 100% LỜI GIẢI & CHÚ THÍCH CỦA GIÁO VIÊN:
+   - Nếu có teacherSolution, BẮT BUỘC bám sát phương pháp và mẹo của giáo viên. Nếu ảnh gốc có chú thích tay của giáo viên (annotations), giảng khớp 100% từng nét vẽ và stepIndex đó.`;
 
 interface GenerateAiLessonRequest {
   mode?: "full" | "tts_only";
@@ -1054,35 +1228,11 @@ function sanitizeIdPart(raw: string): string {
     .slice(0, 64);
 }
 
-const SAFE_SVG_COLOR_RE = /^(?:#[0-9a-fA-F]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)|none)$/;
-const SAFE_SVG_PATH_RE = /^[MmLlHhVvCcSsQqTtAaZz0-9.,\s+\-]+$/;
-
 function clampNum(v: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, Math.round(v * 10) / 10));
+  return Math.min(max, Math.max(min, Math.round(v * 1000) / 1000));
 }
 
-function sanitizeSvgColor(raw: unknown, fallback: string): string {
-  const s = String(raw || "").trim();
-  return SAFE_SVG_COLOR_RE.test(s) ? s : fallback;
-}
-
-function sanitizeSvgPoints(raw: unknown): string | undefined {
-  const str = String(raw || "").trim();
-  if (!str) return undefined;
-  const nums = str.match(/-?\d+(?:\.\d+)?/g);
-  if (!nums || nums.length < 4) return undefined;
-  const pairs: string[] = [];
-  for (let i = 0; i + 1 < nums.length; i += 2) {
-    const x = Number(nums[i]);
-    const y = Number(nums[i + 1]);
-    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-    pairs.push(`${clampNum(x, 8, 352)},${clampNum(y, 12, 272)}`);
-    if (pairs.length >= 24) break;
-  }
-  return pairs.length >= 2 ? pairs.join(" ") : undefined;
-}
-
-function sanitizeSvgLabelText(raw: unknown): string {
+function sanitizeSceneLabelText(raw: unknown, maxLen: number = 36): string {
   return String(raw || "")
     .replace(/\$/g, "")
     .replace(/\\(?:text|mathrm)\s*\{([^{}]*)\}/g, "$1")
@@ -1091,188 +1241,363 @@ function sanitizeSvgLabelText(raw: unknown): string {
     .replace(/[{}]/g, "")
     .replace(/\s+/g, " ")
     .trim()
-    .slice(0, 36);
+    .slice(0, maxLen);
 }
 
 /**
- * Chuẩn hóa sơ đồ minh họa:
- * - Nếu đề ĐÃ CÓ ảnh gốc (`imageUrl`): giữ 100% ảnh gốc (`image_overlay`) + nét vẽ `annotations` của giáo viên.
- * - Nếu đề CHƯA CÓ ảnh gốc: chuẩn hóa & kiểm duyệt an toàn các phần tử SVG động (`svg_vector`, viewBox 0 0 360 280)
- *   do Gemini tự dựng (hỗ trợ arrow, line, path, polyline, circle, point, label).
+ * Kiểm duyệt biểu thức hàm số JS an toàn cho `function_2d`:
+ * chỉ chấp nhận biến `x`, số, toán tử `+ - * / ^ ()`, dấu phẩy và các hàm whitelisted của `Math`.
  */
-function normalizeGeneratedDiagram(
+const ALLOWED_MATH_FUNCS = new Set([
+  "sin",
+  "cos",
+  "tan",
+  "sqrt",
+  "abs",
+  "log",
+  "exp",
+  "pow",
+  "cbrt"
+]);
+const ALLOWED_MATH_CONSTS = new Set(["PI", "E"]);
+
+function sanitizeSafeMathExpression(raw: unknown): string | null {
+  let expr = String(raw || "")
+    .trim()
+    .replace(/^[yY]\s*=\s*/, "")
+    .replace(/^f\s*\(\s*x\s*\)\s*=\s*/i, "")
+    .replace(/\u2212/g, "-")
+    .replace(/\*\*/g, "^")
+    .trim();
+
+  if (!expr || expr.length > 180) return null;
+  if (/[^0-9a-zA-Z_+\-*/^().,\s]/.test(expr)) return null;
+
+  // Kiểm tra mọi định danh trong biểu thức chỉ thuộc: x, Math.<whitelisted>, hoặc tên hàm whitelisted
+  const identRe = /\bMath\.([A-Za-z_]\w*)\b|\b([A-Za-z_]\w*)\b/g;
+  let m: RegExpExecArray | null;
+  while ((m = identRe.exec(expr)) !== null) {
+    if (m[1]) {
+      if (!ALLOWED_MATH_FUNCS.has(m[1]) && !ALLOWED_MATH_CONSTS.has(m[1])) {
+        return null;
+      }
+    } else if (m[2]) {
+      const id = m[2];
+      if (id === "x" || id === "X" || id === "pi" || id === "PI" || id === "e" || id === "E") {
+        continue;
+      }
+      if (ALLOWED_MATH_FUNCS.has(id) || id === "ln") {
+        continue;
+      }
+      return null;
+    }
+  }
+
+  // Kiểm tra cân bằng dấu ngoặc đơn
+  let depth = 0;
+  for (let i = 0; i < expr.length; i++) {
+    if (expr[i] === "(") depth += 1;
+    else if (expr[i] === ")") {
+      depth -= 1;
+      if (depth < 0) return null;
+    }
+  }
+  if (depth !== 0) return null;
+
+  return expr;
+}
+
+function normalizeMathSceneColor(raw: unknown, fallback: MathSceneColor = "slate"): MathSceneColor {
+  return raw === "blue" || raw === "red" || raw === "slate" ? raw : fallback;
+}
+
+function normalizeAsymptoteColor(raw: unknown, fallback: "red" | "blue" = "red"): "red" | "blue" {
+  return raw === "blue" || raw === "red" ? raw : fallback;
+}
+
+/**
+ * Chuẩn hóa & kiểm duyệt cấu trúc `mathScene` (3 chế độ: space_3d, function_2d, image_scan).
+ * Tách biệt hoàn toàn dữ liệu toán học do AI xuất ra khỏi Engine dựng hình phía trình duyệt.
+ */
+function normalizeMathScene(
+  rawScene: unknown,
   imageUrl?: string,
-  rawVisualElements?: unknown
-): AiQuestionDiagram {
+  hasTeacherAnnotations?: boolean
+): MathScene | undefined {
+  if (!rawScene || typeof rawScene !== "object") return undefined;
+  const rec = rawScene as Record<string, unknown>;
+  const mode = String(rec.mode || "none").trim();
   const cleanImage = String(imageUrl || "").trim();
+
+  // CHẾ ĐỘ A: space_3d (chỉ dùng khi đề chưa có ảnh gốc)
+  if (mode === "space_3d" && !cleanImage) {
+    const showAxes = Boolean(rec.showAxes);
+    const showOxyPlane = Boolean(rec.showOxyPlane);
+    const rawPoints = Array.isArray(rec.points) ? rec.points : [];
+    const seenPointIds = new Set<string>();
+    const points: Space3DPoint[] = [];
+
+    for (let i = 0; i < rawPoints.length; i++) {
+      const p = rawPoints[i] as Record<string, unknown>;
+      if (!p || typeof p !== "object") continue;
+      const x = Number(p.x);
+      const y = Number(p.y);
+      const z = Number(p.z);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+
+      const id = sanitizeIdPart(String(p.id || `P${i}`)).slice(0, 24);
+      if (!id || seenPointIds.has(id)) continue;
+      seenPointIds.add(id);
+
+      const label = sanitizeSceneLabelText(p.label || id, 28) || id;
+      const heightLabel = sanitizeSceneLabelText(p.heightLabel, 24);
+
+      points.push({
+        id,
+        label,
+        x: clampNum(x, -100000, 100000),
+        y: clampNum(y, -100000, 100000),
+        z: clampNum(z, -100000, 100000),
+        stepIndex: Math.max(0, Math.min(8, Math.floor(Number(p.stepIndex) || 0))),
+        color: normalizeMathSceneColor(p.color, "slate"),
+        dropToOxy: Boolean(p.dropToOxy) || undefined,
+        heightLabel: heightLabel || undefined
+      });
+      if (points.length >= 24) break;
+    }
+
+    const validIds = new Set(points.map((p) => p.id));
+    if (showAxes) validIds.add("O");
+
+    const rawSegments = Array.isArray(rec.segments) ? rec.segments : [];
+    const segments: Space3DSegment[] = [];
+    for (let i = 0; i < rawSegments.length; i++) {
+      const seg = rawSegments[i] as Record<string, unknown>;
+      if (!seg || typeof seg !== "object") continue;
+      const fromId = sanitizeIdPart(String(seg.fromId || "")).slice(0, 24);
+      const toId = sanitizeIdPart(String(seg.toId || "")).slice(0, 24);
+      if (!fromId || !toId || fromId === toId) continue;
+      if (!validIds.has(fromId) || !validIds.has(toId)) continue;
+
+      const label = sanitizeSceneLabelText(seg.label, 24);
+      segments.push({
+        fromId,
+        toId,
+        stepIndex: Math.max(0, Math.min(8, Math.floor(Number(seg.stepIndex) || 0))),
+        dashed: Boolean(seg.dashed) || undefined,
+        arrow: Boolean(seg.arrow) || undefined,
+        color: normalizeMathSceneColor(seg.color, "slate"),
+        label: label || undefined
+      });
+      if (segments.length >= 40) break;
+    }
+
+    if (points.length === 0 && !showAxes) return undefined;
+
+    return {
+      mode: "space_3d",
+      showAxes,
+      xLabel: sanitizeSceneLabelText(rec.xLabel, 20) || undefined,
+      yLabel: sanitizeSceneLabelText(rec.yLabel, 20) || undefined,
+      zLabel: sanitizeSceneLabelText(rec.zLabel, 20) || undefined,
+      showOxyPlane: showOxyPlane || undefined,
+      points,
+      segments
+    };
+  }
+
+  // CHẾ ĐỘ B: function_2d (được phép dùng cả khi đề chưa có ảnh lẫn khi đề có ảnh đồ thị cần dựng sắc nét, trừ khi GV đã tự vẽ annotations tay)
+  if (mode === "function_2d" && !hasTeacherAnnotations) {
+    const expression = sanitizeSafeMathExpression(rec.expression);
+    if (!expression) return undefined;
+
+    let xMin = Number(rec.xMin);
+    let xMax = Number(rec.xMax);
+    let yMin = Number(rec.yMin);
+    let yMax = Number(rec.yMax);
+    if (!Number.isFinite(xMin) || !Number.isFinite(xMax) || xMax <= xMin) {
+      xMin = -5;
+      xMax = 5;
+    }
+    if (!Number.isFinite(yMin) || !Number.isFinite(yMax) || yMax <= yMin) {
+      yMin = -5;
+      yMax = 5;
+    }
+    xMin = clampNum(xMin, -1000, 1000);
+    xMax = clampNum(xMax, -1000, 1000);
+    yMin = clampNum(yMin, -1000, 1000);
+    yMax = clampNum(yMax, -1000, 1000);
+    if (xMax - xMin < 0.5) {
+      xMin -= 2;
+      xMax += 2;
+    }
+    if (yMax - yMin < 0.5) {
+      yMin -= 2;
+      yMax += 2;
+    }
+
+    const rawVa = Array.isArray(rec.verticalAsymptotes) ? rec.verticalAsymptotes : [];
+    const verticalAsymptotes: Function2DVerticalAsymptote[] = [];
+    for (const item of rawVa) {
+      const a = item as Record<string, unknown>;
+      if (!a || typeof a !== "object") continue;
+      const x = Number(a.x);
+      if (!Number.isFinite(x)) continue;
+      verticalAsymptotes.push({
+        x: clampNum(x, -1000, 1000),
+        label: sanitizeSceneLabelText(a.label || `x = ${x}`, 24) || `x = ${x}`,
+        stepIndex: Math.max(0, Math.min(8, Math.floor(Number(a.stepIndex) || 0))),
+        color: normalizeAsymptoteColor(a.color, "red")
+      });
+      if (verticalAsymptotes.length >= 6) break;
+    }
+
+    const rawHa = Array.isArray(rec.horizontalAsymptotes) ? rec.horizontalAsymptotes : [];
+    const horizontalAsymptotes: Function2DHorizontalAsymptote[] = [];
+    for (const item of rawHa) {
+      const a = item as Record<string, unknown>;
+      if (!a || typeof a !== "object") continue;
+      const y = Number(a.y);
+      if (!Number.isFinite(y)) continue;
+      horizontalAsymptotes.push({
+        y: clampNum(y, -1000, 1000),
+        label: sanitizeSceneLabelText(a.label || `y = ${y}`, 24) || `y = ${y}`,
+        stepIndex: Math.max(0, Math.min(8, Math.floor(Number(a.stepIndex) || 0))),
+        color: normalizeAsymptoteColor(a.color, "blue")
+      });
+      if (horizontalAsymptotes.length >= 6) break;
+    }
+
+    const rawKp = Array.isArray(rec.keyPoints) ? rec.keyPoints : [];
+    const keyPoints: Function2DKeyPoint[] = [];
+    for (const item of rawKp) {
+      const kp = item as Record<string, unknown>;
+      if (!kp || typeof kp !== "object") continue;
+      const x = Number(kp.x);
+      const y = Number(kp.y);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      keyPoints.push({
+        x: clampNum(x, -1000, 1000),
+        y: clampNum(y, -1000, 1000),
+        label: sanitizeSceneLabelText(kp.label || `(${x}; ${y})`, 28),
+        stepIndex: Math.max(0, Math.min(8, Math.floor(Number(kp.stepIndex) || 0))),
+        dashedGuides: Boolean(kp.dashedGuides) || undefined
+      });
+      if (keyPoints.length >= 12) break;
+    }
+
+    return {
+      mode: "function_2d",
+      expression,
+      xMin,
+      xMax,
+      yMin,
+      yMax,
+      verticalAsymptotes: verticalAsymptotes.length > 0 ? verticalAsymptotes : undefined,
+      horizontalAsymptotes: horizontalAsymptotes.length > 0 ? horizontalAsymptotes : undefined,
+      keyPoints: keyPoints.length > 0 ? keyPoints : undefined
+    };
+  }
+
+  // CHẾ ĐỘ C: image_scan (chỉ dùng khi đề ĐÃ CÓ ảnh gốc)
+  if (mode === "image_scan" && cleanImage) {
+    const rawVerts = Array.isArray(rec.detectedVertices) ? rec.detectedVertices : [];
+    const seenLabels = new Set<string>();
+    const detectedVertices: DetectedVertexBox[] = [];
+
+    for (const item of rawVerts) {
+      const v = item as Record<string, unknown>;
+      if (!v || typeof v !== "object") continue;
+      const label = sanitizeSceneLabelText(v.label, 16);
+      if (!label) continue;
+      const normKey = label.toLowerCase();
+      if (seenLabels.has(normKey)) continue;
+
+      const box = Array.isArray(v.box2d) ? v.box2d.map((n) => Number(n)) : [];
+      if (box.length !== 4 || box.some((n) => !Number.isFinite(n))) continue;
+
+      const ymin = Math.min(1000, Math.max(0, Math.min(box[0], box[2])));
+      const ymax = Math.min(1000, Math.max(0, Math.max(box[0], box[2])));
+      const xmin = Math.min(1000, Math.max(0, Math.min(box[1], box[3])));
+      const xmax = Math.min(1000, Math.max(0, Math.max(box[1], box[3])));
+
+      seenLabels.add(normKey);
+      detectedVertices.push({
+        label,
+        box2d: [
+          Math.round(ymin),
+          Math.round(xmin),
+          Math.round(ymax),
+          Math.round(xmax)
+        ]
+      });
+      if (detectedVertices.length >= 24) break;
+    }
+
+    if (detectedVertices.length === 0) return undefined;
+    return {
+      mode: "image_scan",
+      detectedVertices
+    };
+  }
+
+  return undefined;
+}
+
+/** Đóng gói `lesson.diagram` tương thích ngược 100% và nhúng `mathScene`. */
+function buildDiagramFromMathScene(
+  imageUrl?: string,
+  mathScene?: MathScene,
+  hasTeacherAnnotations?: boolean
+): StudioQuestionDiagram {
+  const cleanImage = String(imageUrl || "").trim();
+
+  if (mathScene?.mode === "space_3d") {
+    return {
+      type: "svg_vector",
+      viewBox: "0 0 360 280",
+      elements: [],
+      mathScene
+    };
+  }
+
+  if (mathScene?.mode === "function_2d" && !hasTeacherAnnotations) {
+    return {
+      type: "svg_vector",
+      viewBox: "0 0 360 280",
+      baseImageUrl: cleanImage || undefined,
+      elements: [],
+      mathScene
+    };
+  }
+
   if (cleanImage) {
     return {
       type: "image_overlay",
       viewBox: "0 0 360 280",
       baseImageUrl: cleanImage,
-      elements: []
+      elements: [],
+      ...(mathScene?.mode === "image_scan" ? { mathScene } : {})
     };
   }
 
-  if (!Array.isArray(rawVisualElements) || rawVisualElements.length === 0) {
-    return { type: "none", viewBox: "0 0 360 280", elements: [] };
+  return { type: "none", viewBox: "0 0 360 280", elements: [] };
+}
+
+function normalizeHighlightLabels(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const label = sanitizeSceneLabelText(item, 16);
+    if (!label) continue;
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(label);
+    if (out.length >= 8) break;
   }
-
-  const allowedKinds = new Set([
-    "path",
-    "line",
-    "arrow",
-    "polyline",
-    "circle",
-    "point",
-    "label"
-  ]);
-  const seenIds = new Set<string>();
-  const elements: StudioDiagramElement[] = [];
-
-  for (let i = 0; i < rawVisualElements.length; i++) {
-    const raw = rawVisualElements[i] as Record<string, unknown>;
-    if (!raw || typeof raw !== "object") continue;
-
-    const kind = String(raw.kind || "").trim() as StudioDiagramElement["kind"];
-    if (!allowedKinds.has(kind)) continue;
-
-    let id = sanitizeIdPart(String(raw.id || `el-${i}`));
-    if (!id || seenIds.has(id)) id = `el-${i}-${elements.length}`;
-    seenIds.add(id);
-
-    const drawAtStep = Math.max(0, Math.min(8, Math.floor(Number(raw.drawAtStep) || 0)));
-    const dashed = Boolean(raw.dashed);
-    const dashArray =
-      typeof raw.dashArray === "string" && /^[\d.\s,]{1,16}$/.test(raw.dashArray.trim())
-        ? raw.dashArray.trim()
-        : undefined;
-
-    const rawSw = Number(raw.strokeWidth);
-    const strokeWidth = Number.isFinite(rawSw) ? clampNum(rawSw, 0.8, 3.2) : undefined;
-
-    if (kind === "line" || kind === "arrow") {
-      const x1 = Number(raw.x1);
-      const y1 = Number(raw.y1);
-      const x2 = Number(raw.x2);
-      const y2 = Number(raw.y2);
-      if (
-        !Number.isFinite(x1) ||
-        !Number.isFinite(y1) ||
-        !Number.isFinite(x2) ||
-        !Number.isFinite(y2)
-      ) {
-        continue;
-      }
-      const cx1 = clampNum(x1, 8, 352);
-      const cy1 = clampNum(y1, 12, 272);
-      const cx2 = clampNum(x2, 8, 352);
-      const cy2 = clampNum(y2, 12, 272);
-      if (Math.hypot(cx2 - cx1, cy2 - cy1) < 2) continue;
-
-      elements.push({
-        id,
-        kind,
-        x1: cx1,
-        y1: cy1,
-        x2: cx2,
-        y2: cy2,
-        stroke: sanitizeSvgColor(
-          raw.stroke,
-          kind === "arrow" ? "#334155" : dashed ? "#64748B" : "#1E293B"
-        ),
-        strokeWidth: strokeWidth ?? (dashed ? 1.2 : 1.5),
-        dashed: dashed || undefined,
-        dashArray: dashed ? dashArray ?? "4 3" : undefined,
-        drawAtStep
-      });
-    } else if (kind === "point" || kind === "circle") {
-      const cx = Number(raw.cx);
-      const cy = Number(raw.cy);
-      if (!Number.isFinite(cx) || !Number.isFinite(cy)) continue;
-      const rawR = Number(raw.r);
-      const r =
-        kind === "point"
-          ? clampNum(Number.isFinite(rawR) ? rawR : 3.5, 2, 6)
-          : clampNum(Number.isFinite(rawR) ? rawR : 18, 4, 110);
-
-      elements.push({
-        id,
-        kind,
-        cx: clampNum(cx, 8, 352),
-        cy: clampNum(cy, 12, 272),
-        r,
-        stroke:
-          kind === "circle"
-            ? sanitizeSvgColor(raw.stroke, dashed ? "#64748B" : "#1E293B")
-            : undefined,
-        strokeWidth: kind === "circle" ? strokeWidth ?? 1.4 : undefined,
-        fill:
-          kind === "point"
-            ? sanitizeSvgColor(raw.fill ?? raw.stroke, "#1D4ED8")
-            : raw.fill
-              ? sanitizeSvgColor(raw.fill, "none")
-              : undefined,
-        dashed: kind === "circle" && dashed ? true : undefined,
-        dashArray: kind === "circle" && dashed ? dashArray ?? "3 3" : undefined,
-        drawAtStep
-      });
-    } else if (kind === "label") {
-      const x = Number(raw.x);
-      const y = Number(raw.y);
-      const text = sanitizeSvgLabelText(raw.text);
-      if (!Number.isFinite(x) || !Number.isFinite(y) || !text) continue;
-      elements.push({
-        id,
-        kind: "label",
-        x: clampNum(x, 10, 344),
-        y: clampNum(y, 14, 270),
-        text,
-        fill: sanitizeSvgColor(raw.fill ?? raw.stroke, "#1E293B"),
-        drawAtStep
-      });
-    } else if (kind === "polyline") {
-      const pts = sanitizeSvgPoints(raw.points);
-      if (!pts) continue;
-      elements.push({
-        id,
-        kind: "polyline",
-        points: pts,
-        stroke: sanitizeSvgColor(raw.stroke, dashed ? "#64748B" : "#1E293B"),
-        strokeWidth: strokeWidth ?? 1.5,
-        dashed: dashed || undefined,
-        dashArray: dashed ? dashArray ?? "4 3" : undefined,
-        fill: raw.fill ? sanitizeSvgColor(raw.fill, "none") : undefined,
-        drawAtStep
-      });
-    } else if (kind === "path") {
-      const d = String(raw.d || "").trim();
-      if (!d || d.length > 480 || !/^[Mm]/.test(d) || !SAFE_SVG_PATH_RE.test(d)) continue;
-      elements.push({
-        id,
-        kind: "path",
-        d,
-        stroke: sanitizeSvgColor(raw.stroke, dashed ? "#64748B" : "#1E293B"),
-        strokeWidth: strokeWidth ?? 1.5,
-        dashed: dashed || undefined,
-        dashArray: dashed ? dashArray ?? "3 3" : undefined,
-        fill: raw.fill ? sanitizeSvgColor(raw.fill, "none") : undefined,
-        drawAtStep
-      });
-    }
-
-    if (elements.length >= 42) break;
-  }
-
-  if (elements.length < 2) {
-    return { type: "none", viewBox: "0 0 360 280", elements: [] };
-  }
-
-  return {
-    type: "svg_vector",
-    viewBox: "0 0 360 280",
-    elements: elements as unknown as AiDiagramElement[]
-  };
+  return out.length > 0 ? out : undefined;
 }
 
 /** Nhận diện câu hỏi dạng trắc nghiệm Đúng/Sai (`a, b, c, d` hoặc mệnh đề dài). */
@@ -1710,6 +2035,7 @@ async function synthesizeStepsAndUploadAudio(params: {
           ? undefined
           : normalizeCrossedOptions(st?.crossedOptions, correctAnswer),
       statementVerdicts,
+      highlightLabels: normalizeHighlightLabels(st?.highlightLabels),
       inkColor: normalizeInkColor(st?.inkColor, i === lastIdx),
       imagePins: ALLOW_AI_IMAGE_PINS ? undefined : undefined,
       diagramNote,
@@ -1911,13 +2237,13 @@ export async function POST(req: NextRequest) {
             : "Giáo viên đã gắn các nét vẽ chú thích vector lên ảnh đề gốc.",
           "DANH SÁCH NÉT VẼ CỦA GIÁO VIÊN (BẮT BUỘC GIẢNG KHỚP 100%):",
           formatTeacherAnnotationsForPrompt(teacherAnnotations as TeacherAnnotationItem[]),
-          `Hãy biên kịch ${minStepsTarget} nhịp giảng cô đọng (stepIndex từ 0 đến ${minStepsTarget - 1}) sao cho mỗi nhịp nhắc đúng các đường tiệm cận / hệ trục Oxy / điểm mà giáo viên đã gắn cho nhịp đó, để visualElements là mảng rỗng [], và viết diagramNote ngắn gọn dưới ảnh.`
+          `Hãy biên kịch ${minStepsTarget} nhịp giảng cô đọng (stepIndex từ 0 đến ${minStepsTarget - 1}) sao cho mỗi nhịp nhắc đúng các đường tiệm cận / hệ trục Oxy / điểm mà giáo viên đã gắn cho nhịp đó, đặt mathScene.mode = "none" (hoặc "image_scan" nếu có nhãn đỉnh trên ảnh), và viết diagramNote ngắn gọn dưới ảnh.`
         ].join("\n")
       : imageUrl
         ? visionImagePart
-          ? "Ảnh gốc đề thi: ĐÃ ĐÍNH KÈM TRONG MESSAGE NÀY. Hãy đọc kỹ đồ thị/hình vẽ trên ảnh, viết diagramNote ngắn gọn dưới ảnh, và BẮT BUỘC để visualElements là mảng rỗng [] (giữ 100% ảnh gốc, không vẽ SVG đè lên ảnh)."
-          : `Ảnh gốc đề thi (${imageUrl}): Không tải được ảnh, viết diagramNote ngắn gọn dựa trên dữ kiện đề bài và để visualElements là mảng rỗng [].`
-        : "Ảnh gốc đề thi: KHÔNG CÓ (imageUrl rỗng). Nếu bài toán thuộc dạng Oxyz / phương hướng Đông-Tây-Nam-Bắc / cao độ / vận tốc / đồ thị hàm số / hình học / xác suất cây, BẮT BUỘC tự động sinh mảng visualElements (viewBox 0 0 360 280) rõ ràng, chuẩn tỷ lệ, bật dần theo drawAtStep (0, 1, 2...) kèm highlightDiagramIds và diagramNote ngắn gọn tương ứng từng bước!";
+          ? "Ảnh gốc đề thi: ĐÃ ĐÍNH KÈM TRONG MESSAGE NÀY. Chọn đúng chế độ mathScene:\n- Nếu ảnh là HÌNH HỌC / SƠ ĐỒ có nhãn đỉnh (S, A, B, C, H, O...): chọn mathScene.mode = \"image_scan\", đọc chính xác tọa độ Native Bounding Box box2d [ymin, xmin, ymax, xmax] (thang 0–1000) của từng nhãn chữ cái đỉnh vào detectedVertices, và điền highlightLabels ở từng bước (VD [\"S\", \"H\"] để nối đường cao SH hoặc [\"A\", \"B\", \"C\"] để khoanh sáng các đỉnh đang xét).\n- Nếu ảnh là ĐỒ THỊ HÀM SỐ có thể tái dựng sắc nét từng bước theo phương trình rõ ràng: chọn mathScene.mode = \"function_2d\" kèm expression, xMin/xMax/yMin/yMax, verticalAsymptotes, horizontalAsymptotes, keyPoints.\n- Luôn viết diagramNote ngắn gọn dưới hình."
+          : `Ảnh gốc đề thi (${imageUrl}): Không tải được ảnh, nếu là bài hàm số có phương trình rõ ràng thì dùng mathScene.mode = "function_2d", ngược lại để mathScene.mode = "none".`
+        : "Ảnh gốc đề thi: KHÔNG CÓ (imageUrl rỗng). BẮT BUỘC chọn chế độ mathScene phù hợp:\n- Nếu là Hình học không gian Oxyz, Tứ diện/Chóp, hoặc Bài toán thực tế Đông – Tây – Nam – Bắc / cao độ / vận tốc: chọn mathScene.mode = \"space_3d\", xuất tọa độ 3D THẬT (x, y, z) vào points (đặt dropToOxy=true và heightLabel cho điểm có độ cao) và nối đầy đủ cạnh/đường cao/vectơ vào segments theo đúng stepIndex.\n- Nếu là bài Hàm số / Đồ thị / Tiệm cận / Cực trị: chọn mathScene.mode = \"function_2d\" kèm biểu thức JS an toàn expression, cận xMin/xMax/yMin/yMax, tiệm cận và keyPoints.\n- Nếu câu thuần đại số không cần hình minh họa: đặt mathScene.mode = \"none\".";
 
     const questionFormatInstruction = isTrueFalse
       ? "DẠNG CÂU HỎI: Trắc nghiệm ĐÚNG / SAI (a, b, c, d). BẮT BUỘC để crossedOptions rỗng [] ở mọi bước, và điền chính xác `statementVerdicts` ([{ key: \"a\", isTrue: true/false }, ...]) ngay tại bước chốt kết luận cho từng ý a, b, c, d."
@@ -1934,7 +2260,7 @@ export async function POST(req: NextRequest) {
         ? `LỜI GIẢI & MẸO CỦA GIÁO VIÊN (BẮT BUỘC BÁM SÁT 100%):\n${teacherSolution}`
         : "Lời giải giáo viên: Chưa có, hãy giải ngắn gọn, dễ hiểu theo tư duy thi trắc nghiệm THPT.",
       "",
-      `Hãy xuất JSON gồm topicTag, visualElements (chỉ điền khi đề không có ảnh gốc và có thể minh họa trực quan) và ${minStepsTarget === maxStepsTarget ? minStepsTarget : `${minStepsTarget} đến ${maxStepsTarget}`} steps. CHỈ bọc công thức toán học trong $...$, KHÔNG bọc chữ tiếng Việt trong $. Viết speech cho tai nghe dễ hình dung không gian, giải thích lý do từng phép tính, nối liền mạch (có thể dùng <break time="0.3s"/> giữa các ý cần nhìn hình), phiên âm chuẩn từ mượn/số thập phân/đáp án D là "Đê", KHÔNG chào hỏi.`
+      `Hãy xuất JSON gồm topicTag, mathScene (chọn đúng mode: space_3d / function_2d / image_scan / none) và ${minStepsTarget === maxStepsTarget ? minStepsTarget : `${minStepsTarget} đến ${maxStepsTarget}`} steps. CHỈ bọc công thức toán học trong $...$, KHÔNG bọc chữ tiếng Việt trong $. Viết speech dẫn dắt trực quan theo hình vẽ, nối liền mạch (có thể dùng <break time="0.3s"/> giữa các ý cần nhìn hình), phiên âm chuẩn từ mượn/số thập phân/đáp án D là "Đê", KHÔNG chào hỏi.`
     ].join("\n\n");
 
     const contentParts: Array<
@@ -2025,9 +2351,10 @@ export async function POST(req: NextRequest) {
         rawSteps
       });
 
-    const diagram = normalizeGeneratedDiagram(imageUrl, parsed?.visualElements);
+    const mathScene = normalizeMathScene(parsed?.mathScene, imageUrl, hasTeacherAnnotations);
+    const diagram = buildDiagramFromMathScene(imageUrl, mathScene, hasTeacherAnnotations);
 
-    const lesson: AiQuestionLesson = {
+    const lesson: StudioQuestionLesson = {
       questionId,
       questionNumber,
       questionLabel,
@@ -2041,6 +2368,7 @@ export async function POST(req: NextRequest) {
       ttsProvider,
       totalDurationMs,
       diagram,
+      ...(mathScene ? { mathScene } : {}),
       annotations: teacherAnnotations,
       steps,
       updatedAt: new Date().toISOString()
