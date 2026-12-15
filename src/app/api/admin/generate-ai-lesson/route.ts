@@ -3,6 +3,7 @@ import crypto from "crypto";
 import { GoogleGenAI, Type } from "@google/genai";
 import { createClient } from "@supabase/supabase-js";
 import type {
+  AiDiagramElement,
   AiInkColor,
   AiLessonStep,
   AiPenAction,
@@ -10,6 +11,23 @@ import type {
   AiQuestionLesson,
   TeacherAnnotationItem
 } from "@/types/ai-lesson";
+
+/** Kiểu mở rộng nội bộ tương thích ngược 100% với `src/types/ai-lesson.ts`. */
+interface StatementVerdict {
+  key: string;
+  isTrue: boolean;
+}
+
+type StudioDiagramElement = Omit<AiDiagramElement, "kind"> & {
+  kind: AiDiagramElement["kind"] | "arrow" | "polyline";
+  /** Danh sách cặp tọa độ cho kind="polyline", VD: "60,200 180,120 260,150". */
+  points?: string;
+};
+
+type StudioLessonStep = AiLessonStep & {
+  /** Kết luận Đúng/Sai cho từng mệnh đề (a, b, c, d) ở dạng trắc nghiệm Đúng/Sai. */
+  statementVerdicts?: StatementVerdict[];
+};
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -33,8 +51,10 @@ const WINDOWS_EPOCH_OFFSET_SEC = 11644473600;
 
 const STEP_SAFETY_BUFFER_MS = 380;
 const PAUSE_TOKEN = "\uE000";
+const BREAK_PLACEHOLDER_PREFIX = "\uE001BRK";
+const BREAK_PLACEHOLDER_SUFFIX = "\uE002";
 
-/** Tắt hoàn toàn ghim tọa độ do AI tự đoán; chỉ giữ nét vẽ vector `annotations` của giáo viên. */
+/** Tắt hoàn toàn ghim tọa độ do AI tự đoán trên ảnh đề gốc; chỉ giữ nét vẽ vector `annotations` của giáo viên. */
 const ALLOW_AI_IMAGE_PINS = false;
 
 /**
@@ -119,17 +139,51 @@ function speakFractionPart(expr: string): string {
   return part;
 }
 
+interface SpeechNormalizeOptions {
+  /** Giữ lại thẻ `<break time="0.3s"/>` cho ElevenLabs / Edge-TTS (mặc định false để làm sạch phụ đề & đếm từ). */
+  preserveBreaks?: boolean;
+}
+
+/**
+ * Chuẩn hóa thẻ `<break time="..."/>` thành số giây an toàn (0.1s – 1.5s) tương thích ElevenLabs.
+ */
+function parseBreakDurationSeconds(valueStr: string, unit: string): string {
+  const num = Number(valueStr);
+  if (!Number.isFinite(num) || num <= 0) return "0.3";
+  const sec = unit.toLowerCase() === "ms" ? num / 1000 : num;
+  const clamped = Math.min(1.5, Math.max(0.1, sec));
+  return Number(clamped.toFixed(2)).toString();
+}
+
 /**
  * Chuẩn hóa lời thoại tiếng Việt trước khi gửi sang ElevenLabs / Edge-TTS:
- * - Dấu âm trước số (`-1`, `-2`, `(-2; 4)`...) -> `âm 1`, `âm 2` (tránh đọc thành "gạch ngang một").
+ * - Phiên âm từ mượn thực tế: `flycam` -> `phờ-lai-cam`, `radar` -> `ra-đa`,
+ *   `camera` -> `ca-mê-ra`, `container` -> `công-ten-nơ`.
+ * - Dấu âm & số thập phân (`-0,9` / `-0.9` -> `âm 0 phẩy 9`, `0,9` -> `0 phẩy 9`, `-1` -> `âm 1`).
  * - Phiên âm chuẩn cụm toán học: `y =` -> `i bằng `, `y(` -> `i tại `, `x =` -> `ích bằng `,
  *   `x \to` -> `ích tiến tới `, `\pm\infty` -> `cộng trừ vô cùng`, `\frac{a}{b}` -> `a phần b`.
- * - Phiên âm chữ cái đáp án `D` độc lập (`loại B, C, D`, `đáp án D`, `chọn D`) -> `Đê` (tránh đọc thành "Dê").
- * - Gộp sạch từ/biến lặp liền kề (`y y bằng`, `i i bằng`, `x x bằng`, `y, i bằng`).
+ * - Phiên âm chữ cái đáp án `D` độc lập (`loại B, C, D`, `đáp án D`, `chọn D`, `ý d`) -> `Đê` (tránh đọc thành "Dê").
+ * - Bảo toàn an toàn thẻ `<break time="0.3s"/>` khi `preserveBreaks = true`, gỡ sạch khi hiển thị/đếm từ.
+ * - Gộp sạch từ/biến lặp liền kề (`y y bằng`, `i i bằng`, `x x bằng`).
  */
-function normalizeVietnameseMathSpeech(text: string): string {
+function normalizeVietnameseMathSpeech(
+  text: string,
+  options?: SpeechNormalizeOptions
+): string {
   let s = String(text || "");
   if (!s.trim()) return "";
+
+  const preserveBreaks = Boolean(options?.preserveBreaks);
+  const breakValues: string[] = [];
+  s = s.replace(
+    /<\s*break\s+time\s*=\s*["']?([0-9]+(?:\.[0-9]+)?)(ms|s)["']?\s*\/?>/gi,
+    (_, val: string, unit: string) => {
+      if (!preserveBreaks) return " ";
+      const idx = breakValues.length;
+      breakValues.push(parseBreakDurationSeconds(val, unit));
+      return ` ${BREAK_PLACEHOLDER_PREFIX}${idx}${BREAK_PLACEHOLDER_SUFFIX} `;
+    }
+  );
 
   s = s
     .replace(/\[\[/g, "")
@@ -137,6 +191,13 @@ function normalizeVietnameseMathSpeech(text: string): string {
     .replace(/\s*\|\s*/g, ", ")
     .replace(/\$\$/g, " ")
     .replace(/\$/g, " ");
+
+  // Chuẩn hóa từ mượn tiếng Anh hay gặp trong bài toán thực tế THPT
+  s = s
+    .replace(/(?<![a-zA-Z\p{L}])flycams?(?![a-zA-Z\p{L}])/giu, "phờ-lai-cam")
+    .replace(/(?<![a-zA-Z\p{L}])radars?(?![a-zA-Z\p{L}])/giu, "ra-đa")
+    .replace(/(?<![a-zA-Z\p{L}])cameras?(?![a-zA-Z\p{L}])/giu, "ca-mê-ra")
+    .replace(/(?<![a-zA-Z\p{L}])containers?(?![a-zA-Z\p{L}])/giu, "công-ten-nơ");
 
   const dupWordRe = /(^|[\s,.;:!?()'"-])(\p{L}+)\s+\2(?=$|[\s,.;:!?()'"-])/giu;
   for (let pass = 0; pass < 3; pass++) {
@@ -200,16 +261,26 @@ function normalizeVietnameseMathSpeech(text: string): string {
     .replace(/[{}^_\\]/g, " ")
     .replace(/(?<=\s)=(?=\s)/g, " bằng ");
 
+  // Phép trừ giữa hai số trước, sau đó mới chuyển dấu âm trước số (`-0,9` -> `âm 0,9`)
   s = s
-    .replace(/(?<=(?:bằng|tại|tiến tới|là|được|từ|đến|tới|khác))\s*[-−]\s*(\d+(?:[.,]\d+)?)/giu, " âm $1")
-    .replace(/(?<![\p{L}\d)\]])[-−](\d+(?:[.,]\d+)?)/gu, "âm $1")
-    .replace(/(\d+)\s+[-−]\s+(\d+)/g, "$1 trừ $2");
+    .replace(/(\d+(?:[.,]\d+)?)\s+[-−]\s+(\d+(?:[.,]\d+)?)/g, "$1 trừ $2")
+    .replace(
+      /(?<=(?:bằng|tại|tiến tới|là|được|từ|đến|tới|khác|độ cao|hoành độ|tung độ|cao độ|tọa độ))\s*[-−]\s*(\d+(?:[.,]\d+)?)/giu,
+      " âm $1"
+    )
+    .replace(/(?<![\p{L}\d)\]])[-−](\d+(?:[.,]\d+)?)/gu, "âm $1");
 
-  // Phiên âm đáp án / ký hiệu chữ D đứng độc lập -> "Đê" (tránh đọc thành "Dê")
+  // Số thập phân kiểu Việt (`0,9` -> `0 phẩy 9`, `âm 0,9` -> `âm 0 phẩy 9`) & dấu chấm thập phân (`0.9` -> `0 phẩy 9`)
+  s = s
+    .replace(/(\d+),(\d+)/g, "$1 phẩy $2")
+    .replace(/(?<![\d.])0\.(\d{1,4})(?!\d|\.\d)/g, "0 phẩy $1")
+    .replace(/(?<![\d.])(\d+)\.(\d{1,2})(?!\d|\.\d)/g, "$1 phẩy $2");
+
+  // Phiên âm đáp án / mệnh đề chữ D độc lập -> "Đê" (tránh đọc thành "Dê")
   s = s
     .replace(/(?<![a-zA-Z\p{L}\d])D(?![a-zA-Z\p{L}\d])/gu, "Đê")
     .replace(
-      /(?<=(?:đáp án|phương án|chọn|loại|khoanh|gạch|bỏ|câu|nốt|còn)\s+(?:[ABCabc]\s*[,vàhoặc\s]+)*)d(?![a-zA-Z\p{L}\d])/giu,
+      /(?<=(?:đáp án|phương án|chọn|loại|khoanh|gạch|bỏ|câu|ý|mệnh đề|nốt|còn)\s+(?:[ABCabc]\s*[,vàhoặc\s]+)*)d(?![a-zA-Z\p{L}\d])/giu,
       "Đê"
     );
 
@@ -222,11 +293,23 @@ function normalizeVietnameseMathSpeech(text: string): string {
       .replace(/(^|[\s,.;:!?()'"-])(?:x\s+ích|ích\s+x|x\s+x|ích\s+ích)(?=$|[\s,.;:!?()'"-])/giu, "$1ích");
   }
 
-  return s
+  s = s
     .replace(/\s+([,.;:!?])/g, "$1")
     .replace(/,\s*,+/g, ", ")
     .replace(/\s+/g, " ")
     .trim();
+
+  if (preserveBreaks && breakValues.length > 0) {
+    s = s.replace(
+      new RegExp(`${BREAK_PLACEHOLDER_PREFIX}(\\d+)${BREAK_PLACEHOLDER_SUFFIX}`, "g"),
+      (_, rawIdx: string) => {
+        const sec = breakValues[Number(rawIdx)] || "0.3";
+        return `<break time="${sec}s"/>`;
+      }
+    );
+  }
+
+  return s.replace(/\s+/g, " ").trim();
 }
 
 function estimateSpeechDurationMs(speech: string): number {
@@ -413,7 +496,7 @@ async function synthesizeElevenLabsChunk(
   voiceId: string,
   timeoutMs: number = 18000
 ): Promise<Buffer> {
-  const cleanText = normalizeVietnameseMathSpeech(text);
+  const cleanText = normalizeVietnameseMathSpeech(text, { preserveBreaks: true });
   if (!cleanText) return Buffer.alloc(0);
 
   const controller = new AbortController();
@@ -436,9 +519,9 @@ async function synthesizeElevenLabsChunk(
         model_id: ELEVENLABS_MODEL_ID,
         language_code: "vi",
         voice_settings: {
-          stability: 0.48,
-          similarity_boost: 0.82,
-          style: 0.22,
+          stability: 0.56,
+          similarity_boost: 0.85,
+          style: 0.14,
           use_speaker_boost: true
         }
       }),
@@ -468,9 +551,26 @@ function buildNaturalEdgeSsml(
   rawSpeech: string,
   voiceName: string = DEFAULT_EDGE_VOICE
 ): string {
-  const normalized = normalizeVietnameseMathSpeech(rawSpeech);
-  const marked = normalized.replace(/([.,;:!?])(?=\s|$)/g, `$1${PAUSE_TOKEN}`);
-  const escaped = escapeXml(marked).replaceAll(PAUSE_TOKEN, '<break time="240ms"/>');
+  const normalized = normalizeVietnameseMathSpeech(rawSpeech, { preserveBreaks: true });
+  const explicitBreaks: string[] = [];
+  const withExplicitTokens = normalized.replace(
+    /<\s*break\s+time\s*=\s*["']?([0-9]+(?:\.[0-9]+)?)(ms|s)["']?\s*\/?>/gi,
+    (_, val: string, unit: string) => {
+      const sec = Number(parseBreakDurationSeconds(val, unit));
+      const ms = Math.round(sec * 1000);
+      const idx = explicitBreaks.length;
+      explicitBreaks.push(`<break time="${ms}ms"/>`);
+      return `${BREAK_PLACEHOLDER_PREFIX}${idx}${BREAK_PLACEHOLDER_SUFFIX}`;
+    }
+  );
+  const marked = withExplicitTokens.replace(/([.,;:!?])(?=\s|$)/g, `$1${PAUSE_TOKEN}`);
+  let escaped = escapeXml(marked).replaceAll(PAUSE_TOKEN, '<break time="240ms"/>');
+  if (explicitBreaks.length > 0) {
+    escaped = escaped.replace(
+      new RegExp(`${BREAK_PLACEHOLDER_PREFIX}(\\d+)${BREAK_PLACEHOLDER_SUFFIX}`, "g"),
+      (_, rawIdx: string) => explicitBreaks[Number(rawIdx)] || '<break time="300ms"/>'
+    );
+  }
 
   return (
     `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="vi-VN">` +
@@ -484,7 +584,7 @@ function buildSimpleEdgeSsml(
   rawSpeech: string,
   voiceName: string = DEFAULT_EDGE_VOICE
 ): string {
-  const normalized = normalizeVietnameseMathSpeech(rawSpeech);
+  const normalized = normalizeVietnameseMathSpeech(rawSpeech, { preserveBreaks: false });
   return (
     `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="vi-VN">` +
     `<voice name="${escapeXml(voiceName)}">` +
@@ -628,7 +728,7 @@ async function synthesizeEdgeTtsChunk(
   voice: string = DEFAULT_EDGE_VOICE,
   timeoutMs: number = 14000
 ): Promise<Buffer> {
-  const cleanText = normalizeVietnameseMathSpeech(text);
+  const cleanText = normalizeVietnameseMathSpeech(text, { preserveBreaks: true });
   if (!cleanText) return Buffer.alloc(0);
 
   const naturalSsml = buildNaturalEdgeSsml(cleanText, voice);
@@ -732,7 +832,7 @@ async function fetchImageAsInlinePart(
 }
 
 /* ------------------------------------------------------------------ */
-/* Schema & Prompt Gemini 3.5 Flash Lite (Hơi thở iPad viết tay thật)  */
+/* Schema & Prompt Gemini 3.5 Flash Lite (Studio 16:9 + Sơ đồ SVG)     */
 /* ------------------------------------------------------------------ */
 
 const LESSON_RESPONSE_SCHEMA = {
@@ -741,7 +841,62 @@ const LESSON_RESPONSE_SCHEMA = {
     topicTag: {
       type: Type.STRING,
       description:
-        "Chuyên đề ngắn gọn (2-5 từ), VD: Cực trị hàm số, Tiệm cận đồ thị, Thể tích khối chóp."
+        "Chuyên đề ngắn gọn (2-5 từ), VD: Tọa độ không gian Oxyz, Cực trị hàm số, Tiệm cận đồ thị, Xác suất có điều kiện."
+    },
+    visualElements: {
+      type: Type.ARRAY,
+      description:
+        "Sơ đồ vector SVG minh họa động (viewBox 0 0 360 280) tự dựng theo từng bước drawAtStep KHI VÀ CHỈ KHI câu hỏi CHƯA CÓ ảnh gốc (imageUrl rỗng). Nếu câu đã có ảnh gốc, BẮT BUỘC trả mảng rỗng [].",
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          id: {
+            type: Type.STRING,
+            description: "Mã định danh duy nhất ngắn gọn (VD: axis-ox, pt-a, drop-a, vec-ab, lbl-a)."
+          },
+          kind: {
+            type: Type.STRING,
+            enum: ["arrow", "line", "path", "polyline", "circle", "point", "label"],
+            description:
+              "Loại phần tử SVG: arrow (trục tọa độ/vectơ có mũi tên tại x2,y2), line (đoạn thẳng/đường gióng), path (đường cong/đa giác), polyline (đường gấp khúc), circle (đường tròn), point (chấm điểm), label (nhãn chữ thuần không chứa $)."
+          },
+          x1: { type: Type.NUMBER, description: "Hoành độ đầu cho line/arrow (8..352)." },
+          y1: { type: Type.NUMBER, description: "Tung độ đầu cho line/arrow (12..272)." },
+          x2: { type: Type.NUMBER, description: "Hoành độ cuối cho line/arrow (8..352)." },
+          y2: { type: Type.NUMBER, description: "Tung độ cuối cho line/arrow (12..272)." },
+          d: { type: Type.STRING, description: "Thuộc tính d của SVG path (cho kind=path)." },
+          points: {
+            type: Type.STRING,
+            description: "Danh sách điểm 'x1,y1 x2,y2 ...' cho kind=polyline."
+          },
+          cx: { type: Type.NUMBER, description: "Hoành độ tâm cho point/circle (8..352)." },
+          cy: { type: Type.NUMBER, description: "Tung độ tâm cho point/circle (12..272)." },
+          r: { type: Type.NUMBER, description: "Bán kính cho point (3.5) hoặc circle." },
+          x: { type: Type.NUMBER, description: "Hoành độ đặt chữ cho kind=label (12..340)." },
+          y: { type: Type.NUMBER, description: "Tung độ đặt chữ cho kind=label (16..268)." },
+          text: {
+            type: Type.STRING,
+            description:
+              "Nội dung nhãn ngắn gọn bằng chữ thuần (KHÔNG dùng $ LaTeX), VD: Đông (x), Bắc (y), Cao độ (z), O, A(20; 10; 0,9), h = 0,9, t = ?."
+          },
+          stroke: {
+            type: Type.STRING,
+            description: "Màu nét hex: #334155 (trục), #1E293B (hình chính), #64748B (đường gióng đứt), #1D4ED8 (nhấn xanh), #DC2626 (nhấn đỏ)."
+          },
+          strokeWidth: { type: Type.NUMBER, description: "Độ dày nét 1.1 đến 2.2." },
+          dashed: { type: Type.BOOLEAN, description: "true cho đường gióng nét đứt, cạnh khuất, tiệm cận." },
+          dashArray: { type: Type.STRING, description: "Mẫu nét đứt, VD: '4 3' hoặc '3 3'." },
+          fill: {
+            type: Type.STRING,
+            description: "Màu tô cho point/label hoặc vùng mờ rgba(29,78,216,0.12) cho đa giác."
+          },
+          drawAtStep: {
+            type: Type.INTEGER,
+            description: "Chỉ số bước stepIndex (0, 1, 2, ...) mà nét vẽ này bắt đầu hiện lên đồng bộ giọng giảng."
+          }
+        },
+        required: ["id", "kind", "drawAtStep"]
+      }
     },
     steps: {
       type: Type.ARRAY,
@@ -751,7 +906,8 @@ const LESSON_RESPONSE_SCHEMA = {
           stepIndex: { type: Type.INTEGER },
           boardTitle: {
             type: Type.STRING,
-            description: "Tiêu đề ý ngắn 3-8 từ tiếng Việt hiển thị thành đầu mục có chấm tròn đỏ trên bảng (VD: Xác định tiệm cận đứng, Kiểm tra điểm đi qua, Kết luận đáp án). KHÔNG có tiền tố Bước n."
+            description:
+              "Tiêu đề ý ngắn 3-8 từ tiếng Việt hiển thị thành đầu mục có chấm tròn đỏ trên bảng (VD: Dựng hệ trục Oxyz và vị trí xuất phát, Lập phương trình quỹ đạo, Kết luận đáp án). KHÔNG có tiền tố Bước n."
           },
           boardLatex: {
             type: Type.STRING,
@@ -761,7 +917,7 @@ const LESSON_RESPONSE_SCHEMA = {
           speech: {
             type: Type.STRING,
             description:
-              "Lời thầy giảng tự nhiên như ngồi cạnh chỉ bài trên iPad, không chào hỏi, không chứa ký hiệu LaTeX thô."
+              "Lời thầy giảng tự nhiên, giàu hình ảnh không gian như ngồi cạnh chỉ bài, không chào hỏi, không chứa ký hiệu LaTeX thô; có thể chèn <break time=\"0.3s\"/> sau ý cần dừng nhịp cho học sinh nhìn hình."
           },
           promptHighlights: {
             type: Type.ARRAY,
@@ -773,18 +929,43 @@ const LESSON_RESPONSE_SCHEMA = {
             type: Type.ARRAY,
             items: { type: Type.STRING },
             description:
-              "Các ký tự đáp án nhiễu bị loại ở nhịp này (VD: [\"C\", \"D\"]). Không bao giờ điền đáp án đúng."
+              "Chỉ dùng cho trắc nghiệm 4 lựa chọn A, B, C, D: các ký tự đáp án nhiễu bị loại ở nhịp này (VD: [\"C\", \"D\"]). Không bao giờ điền đáp án đúng. Với câu Đúng/Sai a, b, c, d, luôn để rỗng []."
+          },
+          statementVerdicts: {
+            type: Type.ARRAY,
+            description:
+              "Chỉ dùng cho trắc nghiệm Đúng/Sai (a, b, c, d): kết luận Đúng/Sai của các ý được chốt ở bước này để bật huy hiệu ĐÚNG/SAI ngay cạnh mệnh đề.",
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                key: {
+                  type: Type.STRING,
+                  description: "Khóa mệnh đề chữ thường: a, b, c hoặc d."
+                },
+                isTrue: {
+                  type: Type.BOOLEAN,
+                  description: "true nếu mệnh đề ĐÚNG, false nếu mệnh đề SAI."
+                }
+              },
+              required: ["key", "isTrue"]
+            }
           },
           inkColor: {
             type: Type.STRING,
             enum: ["black", "blue", "red"],
             description:
-              "Màu mực trên giấy vở: black (tính toán/biến đổi chính), blue (công thức nhớ nhanh/định lý/mẹo giải), red (kết quả quan trọng hoặc chốt đáp án cuối)."
+              "Màu mực trên bảng lời giải: black (tính toán/biến đổi chính), blue (công thức nhớ nhanh/định lý/mẹo giải), red (kết quả quan trọng hoặc chốt đáp án cuối)."
           },
           diagramNote: {
             type: Type.STRING,
             description:
-              "Chú thích ngắn gọn tối đa 10-14 từ (hỗ trợ $...$) đặt bên dưới ảnh gốc nếu câu có hình."
+              "Chú thích ngắn gọn tối đa 10-14 từ (hỗ trợ $...$) đặt bên dưới ảnh gốc hoặc sơ đồ SVG minh họa."
+          },
+          highlightDiagramIds: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description:
+              "Danh sách id các phần tử trong visualElements cần bật sáng màu đỏ ở bước này (chỉ dùng khi câu sinh visualElements)."
           },
           penAction: {
             type: Type.OBJECT,
@@ -810,38 +991,43 @@ const LESSON_RESPONSE_SCHEMA = {
   required: ["topicTag", "steps"]
 };
 
-const SYSTEM_PROMPT = `Bạn là giáo viên Toán THPT luyện thi Tốt nghiệp & ĐGNL HSA tại Trung tâm Tâm Chí Tài (TCT), đang vừa cầm bút viết tay lên iPad (GoodNotes) vừa giảng bài trực tiếp cho học sinh ngồi bên cạnh.
+const SYSTEM_PROMPT = `Bạn là giáo viên Toán THPT luyện thi Tốt nghiệp & ĐGNL HSA tại Trung tâm Tâm Chí Tài (TCT), đang trực tiếp ghi hình bài giảng Video Studio 16:9: vừa giảng bằng giọng nói truyền cảm dễ hình dung, vừa ghi lời giải ngắn gọn và vẽ sơ đồ minh họa từng bước cho học sinh.
 
 QUY TẮC BẮT BUỘC:
-1. VÀO THẲNG BÀI — GIỌNG TRÒ CHUYỆN TỰ NHIÊN NHƯ THẦY NGỒI CẠNH CHỈ BÀI:
+1. VÀO THẲNG BÀI — LỜI GIẢNG VIẾT CHO TAI NGHE, GIÀU HÌNH ẢNH KHÔNG GIAN:
    - TUYỆT ĐỐI KHÔNG chào hỏi ("Thầy chào các em", "Chào các em", "Các em quan sát lên đề bài", "Hôm nay thầy sẽ hướng dẫn...").
-   - CẤM văn phong sách giáo khoa cứng nhắc hay đọc đánh số máy móc ("Bước một ta làm...", "Bước hai ta xét...").
-   - Đi thẳng vào điểm mấu chốt ngay giây đầu tiên, dứt khoát, trực quan (VD: "Nhìn vào đồ thị này, đập vào mắt đầu tiên là đường tiệm cận đứng nằm ở ích bằng âm một, nên mình gạch bỏ ngay hai đáp án C và D.").
+   - CẤM văn phong máy móc, đọc đánh số ("Bước một ta làm...", "Bước hai ta xét...").
+   - DỊCH KÝ HIỆU TOÁN HỌC KHÔ CỨNG THÀNH NGÔN NGỮ HÌNH ẢNH ĐỜI THƯỜNG: TUYỆT ĐỐI không đọc thô kiểu "A mở ngoặc 20 chấm phẩy 10 chấm phẩy 0,9". Phải diễn giải ý nghĩa trực quan để học sinh nhắm mắt cũng hình dung ra (VD: "Ta gắn hệ trục tọa độ Oxyz với trục Ox hướng về phía Đông, trục Oy hướng về phía Bắc, và trục Oz thẳng đứng biểu diễn độ cao so với mặt đất. Lúc đầu, thiết bị xuất phát tại điểm A cách gốc 20 đơn vị về phía Đông, 10 đơn vị về phía Bắc, và ở độ cao 0 phẩy 9...").
+   - Giải thích rõ lý do của từng phép tính thay vì chỉ đọc đáp số.
    - Tuyệt đối không dùng emoji.
-2. Lời thoại đọc (speech) tối ưu cho ElevenLabs Voice Clone / Edge-TTS:
-   - Toàn bộ speech của các nhịp sẽ được NỐI THÀNH MỘT BÀI NÓI LIỀN MẠCH và thu âm 1 lần duy nhất, nên mỗi speech là 1-2 câu hoàn chỉnh kết thúc bằng dấu chấm, các nhịp tiếp nối tự nhiên như một mạch giảng, không lặp lại câu mở đầu.
+2. LỜI THOẠI (speech) TỐI ƯU CHO ELEVENLABS VOICE CLONE & EDGE-TTS:
+   - Toàn bộ speech của các nhịp sẽ được NỐI THÀNH MỘT BÀI NÓI LIỀN MẠCH và thu âm 1 lần duy nhất, nên mỗi speech là 1-2 câu hoàn chỉnh kết thúc bằng dấu chấm; các bước tiếp nối tự nhiên thành một mạch giảng thống nhất.
+   - Sau các ý quan trọng cần cho học sinh nhìn kịp lên hình vẽ, có thể đặt thẻ ngắt nhịp nhẹ <break time="0.3s"/> giữa hai câu (tối đa 1-2 thẻ mỗi bước).
    - TUYỆT ĐỐI KHÔNG chứa ký hiệu LaTeX thô (\\frac, \\sqrt, ^2, $, \\cdot, \\Leftrightarrow...), KHÔNG dùng ngoặc vuông [[...]] hay dấu gạch đứng |.
-   - Phiên âm chuẩn 100% sang tiếng Việt tự nhiên: số âm đọc là "âm một", "âm hai"; phân số đọc "a phần b"; biến toán học đọc "i bằng...", "ích bằng...", "ích tiến tới cộng trừ vô cùng"; phương án D đọc là "Đê" (VD: "loại B, C, Đê").
-   - TUYỆT ĐỐI không lặp từ hay lặp tên biến liền nhau (không viết "y y bằng", "i i bằng", "x x bằng").
-   - Ngắt nhịp bằng dấu phẩy (,) và dấu chấm (.) như hơi thở tự nhiên của người nói.
-3. KỊCH BẢN CÔ ĐỌNG 3 Ý VỪA KHÍT KHUNG 16:9 (boardTitle + boardLatex):
-   - Với câu nhận biết / thông hiểu: xuất ĐÚNG 3 ý chính cô đọng (tổng thời lượng bài nói khoảng 25-32 giây), mỗi ý tối đa 2-3 dòng ngắn gọn để toàn bộ bài giải nằm trọn trong khung video 16:9 không cần cuộn dọc (chỉ tăng lên 4 ý nếu bài vận dụng nhiều bước hoặc giáo viên gắn chú thích vượt quá 3 bước).
-   - boardTitle: tiêu đề ý ngắn 3-7 từ tiếng Việt hiển thị thành đầu mục có chấm tròn đỏ trên bảng (VD: "Xác định tiệm cận đứng", "Xác định tiệm cận ngang", "Kiểm tra điểm đi qua và chọn đáp án"), KHÔNG có tiền tố "Bước n:".
-   - QUY TẮC DẤU $: CHỈ bọc CÔNG THỨC TOÁN HỌC trong $...$. TUYỆT ĐỐI KHÔNG bọc chữ tiếng Việt (TCĐ, TCN, Loại, Chọn, Mẫu số, Đồ thị...) vào trong $...$ vì KaTeX sẽ biến chữ tiếng Việt thành chữ nghiêng dính liền. ĐÚNG: "TCĐ: $x = -1$", "TCN: $y = 1 \\Rightarrow$ loại C, D.", "Mẫu số $= 0 \\Rightarrow x = -1$", "$\\Rightarrow$ Chọn A." — SAI: "$TCĐ: x = -1$", "$Loại C, D$", "$Mẫu số = 0$".
-   - TUYỆT ĐỐI KHÔNG viết các tiền tố máy móc như "Bước 0:", "Bước 1:", "Bước 2:", "Phân tích giả thiết:", "Kết luận:" vào trong boardLatex.
-   - MỌI biểu thức toán học, biến số, phương trình, phân số, giới hạn BẮT BUỘC bọc trong $...$ hoặc $$...$$.
-   - Tách mỗi ý viết thành 1 dòng ngắn gọn bằng \\n (tối đa 2-3 dòng mỗi ý).
-4. BA MÀU MỰC IPAD (inkColor) & GẠCH CHÉO ĐÁP ÁN NHIỄU (crossedOptions):
-   - inkColor = "black": Các bước biến đổi đại số, thay số, tính toán chính.
-   - inkColor = "blue": Công thức nhớ nhanh, định lý áp dụng, nhận xét bẫy hoặc mẹo giải nhanh.
-   - inkColor = "red": Nhấn mạnh kết quả trung gian cốt lõi (kèm penAction = { type: "underline", target: "board", color: "#DC2626" }) và nhịp chốt đáp án cuối cùng (kèm penAction = { type: "circle", target: "board", color: "#DC2626" }).
-   - crossedOptions: Bất cứ nhịp nào suy luận loại được phương án trắc nghiệm sai, liệt kê chữ cái in hoa bị loại (VD: ["C", "D"]) để trình phát lập tức kẻ gạch chéo đỏ lên phương án đó. TUYỆT ĐỐI không bao giờ đưa đáp án đúng vào crossedOptions.
-5. GẠCH CHÂN GIẢ THIẾT TRÊN ĐỀ BÀI (promptHighlights):
-   - Ở mỗi nhịp, điền 1 đến 3 cụm từ hoặc biểu thức trích NGUYÊN VĂN từ đề bài gốc mà nhịp đó đang khai thác.
-6. TÔN TRỌNG 100% LỜI GIẢI & NÉT VẼ CỦA GIÁO VIÊN — CẤM TỰ BỊA TỌA ĐỘ:
-   - Nếu có teacherSolution, BẮT BUỘC bám sát phương pháp giải, công thức và mẹo của giáo viên.
-   - TUYỆT ĐỐI KHÔNG vẽ lại SVG và KHÔNG đoán tọa độ ghim trên ảnh gốc.
-   - Nếu ảnh đính kèm có các nét vẽ chú thích vector của giáo viên (đường tiệm cận nét đứt, trục tọa độ Oxy, điểm chấm theo từng bước), BẮT BUỘC giảng khớp 100% với đúng các nét vẽ và số thứ tự bước giáo viên đã gắn nhãn, kèm diagramNote ngắn gọn dưới ảnh.`;
+   - Phiên âm chuẩn 100% tiếng Việt: số âm đọc "âm một", "âm 0 phẩy 9"; thập phân đọc "0 phẩy 9"; phân số đọc "a phần b"; biến toán đọc "i bằng...", "ích bằng...", "ích tiến tới cộng trừ vô cùng"; đáp án D đọc "Đê" (VD: "loại B, C, Đê"); từ mượn thực tế đọc tự nhiên ("phờ-lai-cam", "ra-đa", "ca-mê-ra", "công-ten-nơ").
+   - TUYỆT ĐỐI không lặp tên biến liền nhau (không viết "y y bằng", "i i bằng", "x x bằng").
+3. TỰ ĐỘNG DỰNG SƠ ĐỒ VECTOR SVG ĐỘNG (visualElements) KHI ĐỀ CHƯA CÓ ẢNH GỐC:
+   - Nếu đề ĐÃ CÓ ảnh gốc (imageUrl có giá trị): BẮT BUỘC để visualElements là mảng rỗng [] (giữ nguyên 100% ảnh gốc + nét vẽ của giáo viên, không vẽ đè SVG lên ảnh).
+   - Nếu đề CHƯA CÓ ảnh gốc (imageUrl rỗng) và thuộc dạng Hình học không gian Oxyz, bài toán thực tế phương hướng (Đông – Tây – Nam – Bắc, cao độ, vận tốc, quãng đường), đồ thị hàm số, hình học phẳng/không gian, hoặc xác suất (sơ đồ cây): BẮT BUỘC tự động sinh mảng visualElements (viewBox "0 0 360 280") với các phần tử bật dần theo đúng drawAtStep:
+     * Mẫu chuẩn bài toán Oxyz & phương hướng thực tế (Đông - Bắc - Cao độ):
+       - drawAtStep = 0: Dựng 3 trục Oxyz dạng kind="arrow" (màu "#334155", strokeWidth 1.3) từ gốc O(110, 195): trục Ox hướng phải (110,195)->(315,205) kèm label "Đông (x)" tại (262,224); trục Oy chéo lên phải (110,195)->(208,128) kèm label "Bắc (y)" tại (196,120); trục Oz thẳng đứng (110,195)->(110,26) kèm label "Cao độ (z)" tại (120,32); gốc label "O" tại (92,206).
+       - drawAtStep = 1: Chấm điểm xuất phát A (kind="point", fill="#1D4ED8", r=3.8, VD cx=186, cy=124) và hình chiếu A' trên (Oxy) (cx=186, cy=182), vẽ đường gióng nét đứt vuông góc A->A' (kind="line", dashed=true, stroke="#64748B", strokeWidth=1.2), gắn nhãn cao độ ngắn gọn cạnh đường gióng (VD "h = 0,9" tại x=192, y=156) và nhãn tọa độ điểm A (VD "A(20; 10; 0,9)" tại x=142, y=112).
+       - drawAtStep = 2: Chấm điểm đích B (VD cx=282, cy=84), đường gióng nét đứt xuống đáy (282,168), vẽ mũi tên chuyển động A->B (kind="arrow", stroke="#DC2626", strokeWidth=1.9) và gắn nhãn yếu tố cần tìm (VD "t = ?" hoặc "AB" tại x=232, y=94), nhãn "B" tại (290,82).
+     * Mẫu hàm số / đồ thị / hình phẳng / xác suất (khi chưa có ảnh): Dùng kind="arrow" cho trục tọa độ hoặc vectơ, kind="path" / "polyline" cho đường cong/đa giác/đường gấp khúc, kind="line" (dashed=true) cho đường cao/đường gióng, kind="point" + kind="label" cho điểm đặc biệt. Mọi tọa độ nằm gọn trong x: [18..342], y: [20..264], đặt nhãn lệch khỏi nét vẽ và ngắn gọn (KHÔNG bọc $ trong text của label SVG).
+     * Gắn các id quan trọng vào highlightDiagramIds của bước tương ứng để nét/nhãn bật sáng màu đỏ đồng bộ lời giảng.
+4. KỊCH BẢN CÔ ĐỌNG 3-4 Ý VỪA KHÍT KHUNG VIDEO (boardTitle + boardLatex):
+   - Với câu trắc nghiệm 4 lựa chọn nhận biết / thông hiểu: xuất 3 ý cô đọng (mỗi ý tối đa 2-3 dòng ngắn). Với bài vận dụng, bài Oxyz thực tế hoặc câu Đúng/Sai a, b, c, d: xuất 3 đến 4 ý mạch lạc.
+   - boardTitle: tiêu đề ý ngắn 3-7 từ tiếng Việt hiển thị đầu mục chấm đỏ (KHÔNG có tiền tố "Bước n:").
+   - QUY TẮC DẤU $: CHỈ bọc CÔNG THỨC TOÁN HỌC trong $...$. TUYỆT ĐỐI KHÔNG bọc chữ tiếng Việt (TCĐ, TCN, Loại, Chọn, Mẫu số, Độ cao, Thời gian...) vào trong $...$. ĐÚNG: "TCĐ: $x = -1$", "Độ cao: $h = 0{,}9$", "$\\Rightarrow$ Chọn A." — SAI: "$TCĐ: x = -1$", "$Loại C, D$".
+   - TUYỆT ĐỐI KHÔNG viết tiền tố máy móc ("Bước 0:", "Bước 1:", "Phân tích giả thiết:", "Kết luận:") trong boardLatex.
+   - Tách mỗi ý viết thành 1 dòng ngắn gọn bằng \\n (tối đa 2-3 dòng mỗi bước).
+5. HỖ TRỢ ĐẦY ĐỦ CẢ 2 DẠNG CÂU HỎI (4 LỰA CHỌN A-D VÀ ĐÚNG/SAI a-d):
+   - Dạng 4 lựa chọn (A, B, C, D): dùng crossedOptions (VD ["C", "D"]) khi loại phương án nhiễu (không bao giờ đưa đáp án đúng vào crossedOptions); để statementVerdicts rỗng [].
+   - Dạng Đúng / Sai (a, b, c, d): TUYỆT ĐỐI để crossedOptions rỗng []. Ở đúng bước thầy kết luận mệnh đề nào đúng hay sai, điền statementVerdicts (VD: [{ "key": "a", "isTrue": true }, { "key": "b", "isTrue": false }]) để huy hiệu ĐÚNG/SAI bật lên đồng bộ ngay cạnh từng mệnh đề.
+6. BA MÀU MỰC (inkColor), HIGHLIGHT ĐỀ BÀI (promptHighlights) & TÔN TRỌNG LỜI GIẢI GIÁO VIÊN:
+   - inkColor = "black" (biến đổi chính), "blue" (công thức/mẹo/định lý), "red" (kết quả quan trọng/chốt đáp án kèm penAction underline hoặc circle).
+   - promptHighlights: 1-3 cụm từ trích NGUYÊN VĂN từ đề bài gốc ở mỗi bước.
+   - Nếu có teacherSolution, BẮT BUỘC bám sát 100% phương pháp và mẹo của giáo viên. Nếu ảnh gốc có chú thích vector của giáo viên, giảng khớp 100% các nét vẽ và stepIndex đó.`;
 
 interface GenerateAiLessonRequest {
   mode?: "full" | "tts_only";
@@ -868,7 +1054,56 @@ function sanitizeIdPart(raw: string): string {
     .slice(0, 64);
 }
 
-function normalizeDiagram(imageUrl?: string): AiQuestionDiagram {
+const SAFE_SVG_COLOR_RE = /^(?:#[0-9a-fA-F]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)|none)$/;
+const SAFE_SVG_PATH_RE = /^[MmLlHhVvCcSsQqTtAaZz0-9.,\s+\-]+$/;
+
+function clampNum(v: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, Math.round(v * 10) / 10));
+}
+
+function sanitizeSvgColor(raw: unknown, fallback: string): string {
+  const s = String(raw || "").trim();
+  return SAFE_SVG_COLOR_RE.test(s) ? s : fallback;
+}
+
+function sanitizeSvgPoints(raw: unknown): string | undefined {
+  const str = String(raw || "").trim();
+  if (!str) return undefined;
+  const nums = str.match(/-?\d+(?:\.\d+)?/g);
+  if (!nums || nums.length < 4) return undefined;
+  const pairs: string[] = [];
+  for (let i = 0; i + 1 < nums.length; i += 2) {
+    const x = Number(nums[i]);
+    const y = Number(nums[i + 1]);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    pairs.push(`${clampNum(x, 8, 352)},${clampNum(y, 12, 272)}`);
+    if (pairs.length >= 24) break;
+  }
+  return pairs.length >= 2 ? pairs.join(" ") : undefined;
+}
+
+function sanitizeSvgLabelText(raw: unknown): string {
+  return String(raw || "")
+    .replace(/\$/g, "")
+    .replace(/\\(?:text|mathrm)\s*\{([^{}]*)\}/g, "$1")
+    .replace(/\\sqrt\s*\{?(\d+)\}?/g, "\u221A$1")
+    .replace(/\\[a-zA-Z]+/g, "")
+    .replace(/[{}]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 36);
+}
+
+/**
+ * Chuẩn hóa sơ đồ minh họa:
+ * - Nếu đề ĐÃ CÓ ảnh gốc (`imageUrl`): giữ 100% ảnh gốc (`image_overlay`) + nét vẽ `annotations` của giáo viên.
+ * - Nếu đề CHƯA CÓ ảnh gốc: chuẩn hóa & kiểm duyệt an toàn các phần tử SVG động (`svg_vector`, viewBox 0 0 360 280)
+ *   do Gemini tự dựng (hỗ trợ arrow, line, path, polyline, circle, point, label).
+ */
+function normalizeGeneratedDiagram(
+  imageUrl?: string,
+  rawVisualElements?: unknown
+): AiQuestionDiagram {
   const cleanImage = String(imageUrl || "").trim();
   if (cleanImage) {
     return {
@@ -878,7 +1113,205 @@ function normalizeDiagram(imageUrl?: string): AiQuestionDiagram {
       elements: []
     };
   }
-  return { type: "none", viewBox: "0 0 360 280", elements: [] };
+
+  if (!Array.isArray(rawVisualElements) || rawVisualElements.length === 0) {
+    return { type: "none", viewBox: "0 0 360 280", elements: [] };
+  }
+
+  const allowedKinds = new Set([
+    "path",
+    "line",
+    "arrow",
+    "polyline",
+    "circle",
+    "point",
+    "label"
+  ]);
+  const seenIds = new Set<string>();
+  const elements: StudioDiagramElement[] = [];
+
+  for (let i = 0; i < rawVisualElements.length; i++) {
+    const raw = rawVisualElements[i] as Record<string, unknown>;
+    if (!raw || typeof raw !== "object") continue;
+
+    const kind = String(raw.kind || "").trim() as StudioDiagramElement["kind"];
+    if (!allowedKinds.has(kind)) continue;
+
+    let id = sanitizeIdPart(String(raw.id || `el-${i}`));
+    if (!id || seenIds.has(id)) id = `el-${i}-${elements.length}`;
+    seenIds.add(id);
+
+    const drawAtStep = Math.max(0, Math.min(8, Math.floor(Number(raw.drawAtStep) || 0)));
+    const dashed = Boolean(raw.dashed);
+    const dashArray =
+      typeof raw.dashArray === "string" && /^[\d.\s,]{1,16}$/.test(raw.dashArray.trim())
+        ? raw.dashArray.trim()
+        : undefined;
+
+    const rawSw = Number(raw.strokeWidth);
+    const strokeWidth = Number.isFinite(rawSw) ? clampNum(rawSw, 0.8, 3.2) : undefined;
+
+    if (kind === "line" || kind === "arrow") {
+      const x1 = Number(raw.x1);
+      const y1 = Number(raw.y1);
+      const x2 = Number(raw.x2);
+      const y2 = Number(raw.y2);
+      if (
+        !Number.isFinite(x1) ||
+        !Number.isFinite(y1) ||
+        !Number.isFinite(x2) ||
+        !Number.isFinite(y2)
+      ) {
+        continue;
+      }
+      const cx1 = clampNum(x1, 8, 352);
+      const cy1 = clampNum(y1, 12, 272);
+      const cx2 = clampNum(x2, 8, 352);
+      const cy2 = clampNum(y2, 12, 272);
+      if (Math.hypot(cx2 - cx1, cy2 - cy1) < 2) continue;
+
+      elements.push({
+        id,
+        kind,
+        x1: cx1,
+        y1: cy1,
+        x2: cx2,
+        y2: cy2,
+        stroke: sanitizeSvgColor(
+          raw.stroke,
+          kind === "arrow" ? "#334155" : dashed ? "#64748B" : "#1E293B"
+        ),
+        strokeWidth: strokeWidth ?? (dashed ? 1.2 : 1.5),
+        dashed: dashed || undefined,
+        dashArray: dashed ? dashArray ?? "4 3" : undefined,
+        drawAtStep
+      });
+    } else if (kind === "point" || kind === "circle") {
+      const cx = Number(raw.cx);
+      const cy = Number(raw.cy);
+      if (!Number.isFinite(cx) || !Number.isFinite(cy)) continue;
+      const rawR = Number(raw.r);
+      const r =
+        kind === "point"
+          ? clampNum(Number.isFinite(rawR) ? rawR : 3.5, 2, 6)
+          : clampNum(Number.isFinite(rawR) ? rawR : 18, 4, 110);
+
+      elements.push({
+        id,
+        kind,
+        cx: clampNum(cx, 8, 352),
+        cy: clampNum(cy, 12, 272),
+        r,
+        stroke:
+          kind === "circle"
+            ? sanitizeSvgColor(raw.stroke, dashed ? "#64748B" : "#1E293B")
+            : undefined,
+        strokeWidth: kind === "circle" ? strokeWidth ?? 1.4 : undefined,
+        fill:
+          kind === "point"
+            ? sanitizeSvgColor(raw.fill ?? raw.stroke, "#1D4ED8")
+            : raw.fill
+              ? sanitizeSvgColor(raw.fill, "none")
+              : undefined,
+        dashed: kind === "circle" && dashed ? true : undefined,
+        dashArray: kind === "circle" && dashed ? dashArray ?? "3 3" : undefined,
+        drawAtStep
+      });
+    } else if (kind === "label") {
+      const x = Number(raw.x);
+      const y = Number(raw.y);
+      const text = sanitizeSvgLabelText(raw.text);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !text) continue;
+      elements.push({
+        id,
+        kind: "label",
+        x: clampNum(x, 10, 344),
+        y: clampNum(y, 14, 270),
+        text,
+        fill: sanitizeSvgColor(raw.fill ?? raw.stroke, "#1E293B"),
+        drawAtStep
+      });
+    } else if (kind === "polyline") {
+      const pts = sanitizeSvgPoints(raw.points);
+      if (!pts) continue;
+      elements.push({
+        id,
+        kind: "polyline",
+        points: pts,
+        stroke: sanitizeSvgColor(raw.stroke, dashed ? "#64748B" : "#1E293B"),
+        strokeWidth: strokeWidth ?? 1.5,
+        dashed: dashed || undefined,
+        dashArray: dashed ? dashArray ?? "4 3" : undefined,
+        fill: raw.fill ? sanitizeSvgColor(raw.fill, "none") : undefined,
+        drawAtStep
+      });
+    } else if (kind === "path") {
+      const d = String(raw.d || "").trim();
+      if (!d || d.length > 480 || !/^[Mm]/.test(d) || !SAFE_SVG_PATH_RE.test(d)) continue;
+      elements.push({
+        id,
+        kind: "path",
+        d,
+        stroke: sanitizeSvgColor(raw.stroke, dashed ? "#64748B" : "#1E293B"),
+        strokeWidth: strokeWidth ?? 1.5,
+        dashed: dashed || undefined,
+        dashArray: dashed ? dashArray ?? "3 3" : undefined,
+        fill: raw.fill ? sanitizeSvgColor(raw.fill, "none") : undefined,
+        drawAtStep
+      });
+    }
+
+    if (elements.length >= 42) break;
+  }
+
+  if (elements.length < 2) {
+    return { type: "none", viewBox: "0 0 360 280", elements: [] };
+  }
+
+  return {
+    type: "svg_vector",
+    viewBox: "0 0 360 280",
+    elements: elements as unknown as AiDiagramElement[]
+  };
+}
+
+/** Nhận diện câu hỏi dạng trắc nghiệm Đúng/Sai (`a, b, c, d` hoặc mệnh đề dài). */
+function detectTrueFalseOptions(
+  options: { key: string; textHtml: string }[],
+  correctAnswer?: string
+): boolean {
+  if (!Array.isArray(options) || options.length === 0) return false;
+  const keys = options.map((o) => String(o.key || "").trim().replace(/[.)\s]+$/g, ""));
+  if (keys.length >= 2 && keys.every((k) => /^[a-h]$/.test(k))) return true;
+
+  const cleanAns = String(correctAnswer || "").trim();
+  if (/^[ĐSđsTFtf,\s;-]{2,}$/.test(cleanAns) && !/^[A-H]$/i.test(cleanAns)) {
+    return true;
+  }
+
+  const hasLongStatement = options.some((o) => String(o.textHtml || "").trim().length > 65);
+  const isSingleMcqKey = /^[A-H]$/.test(cleanAns);
+  return hasLongStatement && !isSingleMcqKey;
+}
+
+function normalizeStatementVerdicts(raw: unknown): StatementVerdict[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: StatementVerdict[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const key = String(rec.key || "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-h]/g, "");
+    if (!key || key.length !== 1 || seen.has(key)) continue;
+    if (typeof rec.isTrue !== "boolean") continue;
+    seen.add(key);
+    out.push({ key, isTrue: rec.isTrue });
+    if (out.length >= 8) break;
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 function normalizePromptHighlights(raw: unknown): string[] | undefined {
@@ -1077,12 +1510,15 @@ function joinSpeechesIntoSingleTake(speeches: string[]): string {
   return speeches
     .map((s) => String(s || "").trim())
     .filter(Boolean)
-    .map((s) => (/[.!?\u2026]$/.test(s) ? s : s.replace(/[,;:\s]+$/, "") + "."))
+    .map((s) =>
+      /[.!?\u2026>]$/.test(s) ? s : s.replace(/[,;:\s]+$/, "") + "."
+    )
     .join(" ");
 }
 
 function countSpeechWords(speech: string): number {
   return String(speech || "")
+    .replace(/<\s*break\b[^>]*\/?>/gi, " ")
     .split(/\s+/)
     .filter(Boolean).length;
 }
@@ -1155,6 +1591,7 @@ async function synthesizeStepsAndUploadAudio(params: {
   questionId: string;
   questionLabel: string;
   correctAnswer?: string;
+  isTrueFalse?: boolean;
   edgeVoiceName: string;
   rawSteps: any[];
   preserveRawBoardAndSpeech?: boolean;
@@ -1170,6 +1607,7 @@ async function synthesizeStepsAndUploadAudio(params: {
     questionId,
     questionLabel,
     correctAnswer,
+    isTrueFalse,
     edgeVoiceName,
     rawSteps,
     preserveRawBoardAndSpeech
@@ -1178,8 +1616,11 @@ async function synthesizeStepsAndUploadAudio(params: {
   const elevenLabsApiKey = process.env.ELEVENLABS_API_KEY?.trim() || "";
   const elevenLabsVoiceId = process.env.ELEVENLABS_VOICE_ID?.trim() || "";
 
-  const normalizedSpeeches = rawSteps.map((st) =>
-    normalizeVietnameseMathSpeech(String(st?.speech || "").trim())
+  const ttsSpeeches = rawSteps.map((st) =>
+    normalizeVietnameseMathSpeech(String(st?.speech || "").trim(), { preserveBreaks: true })
+  );
+  const cleanSubtitleSpeeches = rawSteps.map((st) =>
+    normalizeVietnameseMathSpeech(String(st?.speech || "").trim(), { preserveBreaks: false })
   );
 
   let mergedChunks: Buffer[] = [];
@@ -1190,7 +1631,7 @@ async function synthesizeStepsAndUploadAudio(params: {
   if (elevenLabsApiKey && elevenLabsVoiceId) {
     try {
       const take = await synthesizeSingleTake({
-        speeches: normalizedSpeeches,
+        speeches: ttsSpeeches,
         provider: "elevenlabs",
         elevenLabsApiKey,
         elevenLabsVoiceId,
@@ -1211,7 +1652,7 @@ async function synthesizeStepsAndUploadAudio(params: {
   if (ttsProvider === "none") {
     try {
       const take = await synthesizeSingleTake({
-        speeches: normalizedSpeeches,
+        speeches: ttsSpeeches,
         provider: "edge_tts",
         edgeVoiceName
       });
@@ -1225,17 +1666,17 @@ async function synthesizeStepsAndUploadAudio(params: {
         edgeErr instanceof Error ? edgeErr.message : edgeErr
       );
       mergedChunks = [];
-      stepDurationsMs = normalizedSpeeches.map((sp) => estimateSpeechDurationMs(sp));
+      stepDurationsMs = cleanSubtitleSpeeches.map((sp) => estimateSpeechDurationMs(sp));
       ttsProvider = "none";
     }
   }
 
   let cursorMs = 0;
   const lastIdx = rawSteps.length - 1;
-  const finalizedSteps: AiLessonStep[] = rawSteps.map((st, i) => {
+  const finalizedSteps: StudioLessonStep[] = rawSteps.map((st, i) => {
     const rawSpeech = String(st?.speech || "").trim();
-    const ttsSpeech = normalizedSpeeches[i];
-    const durationMs = stepDurationsMs[i] ?? estimateSpeechDurationMs(ttsSpeech || rawSpeech);
+    const subtitleSpeech = cleanSubtitleSpeeches[i];
+    const durationMs = stepDurationsMs[i] ?? estimateSpeechDurationMs(subtitleSpeech || rawSpeech);
     const startMs = cursorMs;
     const endMs = cursorMs + durationMs;
     cursorMs = endMs;
@@ -1250,6 +1691,8 @@ async function synthesizeStepsAndUploadAudio(params: {
         ? st.diagramNote.trim()
         : undefined;
 
+    const statementVerdicts = normalizeStatementVerdicts(st?.statementVerdicts);
+
     return {
       stepIndex: i,
       startMs,
@@ -1260,9 +1703,13 @@ async function synthesizeStepsAndUploadAudio(params: {
           : stripBoardStepPrefix(String(st?.boardTitle || "")).replace(/\s*\n\s*/g, " ")) ||
         `Ý ${i + 1}`,
       boardLatex: cleanBoardLatex,
-      speech: preserveRawBoardAndSpeech ? rawSpeech : ttsSpeech,
+      speech: preserveRawBoardAndSpeech ? rawSpeech : subtitleSpeech,
       promptHighlights: normalizePromptHighlights(st?.promptHighlights),
-      crossedOptions: normalizeCrossedOptions(st?.crossedOptions, correctAnswer),
+      crossedOptions:
+        isTrueFalse || statementVerdicts
+          ? undefined
+          : normalizeCrossedOptions(st?.crossedOptions, correctAnswer),
+      statementVerdicts,
       inkColor: normalizeInkColor(st?.inkColor, i === lastIdx),
       imagePins: ALLOW_AI_IMAGE_PINS ? undefined : undefined,
       diagramNote,
@@ -1377,6 +1824,10 @@ export async function POST(req: NextRequest) {
           questionId,
           questionLabel,
           correctAnswer: body.correctAnswer ?? existingLesson.correctAnswer,
+          isTrueFalse: detectTrueFalseOptions(
+            existingLesson.options ?? [],
+            body.correctAnswer ?? existingLesson.correctAnswer
+          ),
           edgeVoiceName,
           rawSteps: existingLesson.steps,
           preserveRawBoardAndSpeech: true
@@ -1441,13 +1892,16 @@ export async function POST(req: NextRequest) {
         ? options.map((o) => `${o.key}. ${o.textHtml}`).join("\n")
         : "(Không có phương án trắc nghiệm)";
 
+    const isTrueFalse = detectTrueFalseOptions(options, correctAnswer);
     const hasTeacherAnnotations = Boolean(teacherAnnotations && teacherAnnotations.length > 0);
     const maxAnnotatedStep = hasTeacherAnnotations
       ? Math.max(...(teacherAnnotations as TeacherAnnotationItem[]).map((a) => a.stepIndex))
       : 0;
     const minStepsTarget = hasTeacherAnnotations
       ? Math.min(5, Math.max(3, maxAnnotatedStep + 1))
-      : 3;
+      : isTrueFalse
+        ? Math.min(4, Math.max(3, options.length))
+        : 3;
     const maxStepsTarget = Math.max(4, minStepsTarget);
 
     const imageInstruction = hasTeacherAnnotations
@@ -1457,25 +1911,30 @@ export async function POST(req: NextRequest) {
             : "Giáo viên đã gắn các nét vẽ chú thích vector lên ảnh đề gốc.",
           "DANH SÁCH NÉT VẼ CỦA GIÁO VIÊN (BẮT BUỘC GIẢNG KHỚP 100%):",
           formatTeacherAnnotationsForPrompt(teacherAnnotations as TeacherAnnotationItem[]),
-          `Hãy biên kịch ${minStepsTarget} nhịp giảng cô đọng (stepIndex từ 0 đến ${minStepsTarget - 1}) sao cho mỗi nhịp nhắc đúng các đường tiệm cận / hệ trục Oxy / điểm mà giáo viên đã gắn cho nhịp đó và viết diagramNote ngắn gọn dưới ảnh.`
+          `Hãy biên kịch ${minStepsTarget} nhịp giảng cô đọng (stepIndex từ 0 đến ${minStepsTarget - 1}) sao cho mỗi nhịp nhắc đúng các đường tiệm cận / hệ trục Oxy / điểm mà giáo viên đã gắn cho nhịp đó, để visualElements là mảng rỗng [], và viết diagramNote ngắn gọn dưới ảnh.`
         ].join("\n")
       : imageUrl
         ? visionImagePart
-          ? "Ảnh gốc đề thi: ĐÃ ĐÍNH KÈM TRONG MESSAGE NÀY. Hãy đọc kỹ đồ thị/hình vẽ trên ảnh và viết diagramNote ngắn gọn dưới ảnh cho các nhịp cần nhìn hình. TUYỆT ĐỐI không vẽ lại SVG và không tự đoán tọa độ ghim."
-          : `Ảnh gốc đề thi (${imageUrl}): Không tải được ảnh, chỉ viết diagramNote ngắn gọn dựa trên dữ kiện đề bài.`
-        : "Ảnh gốc đề thi: Không có (để diagramNote rỗng).";
+          ? "Ảnh gốc đề thi: ĐÃ ĐÍNH KÈM TRONG MESSAGE NÀY. Hãy đọc kỹ đồ thị/hình vẽ trên ảnh, viết diagramNote ngắn gọn dưới ảnh, và BẮT BUỘC để visualElements là mảng rỗng [] (giữ 100% ảnh gốc, không vẽ SVG đè lên ảnh)."
+          : `Ảnh gốc đề thi (${imageUrl}): Không tải được ảnh, viết diagramNote ngắn gọn dựa trên dữ kiện đề bài và để visualElements là mảng rỗng [].`
+        : "Ảnh gốc đề thi: KHÔNG CÓ (imageUrl rỗng). Nếu bài toán thuộc dạng Oxyz / phương hướng Đông-Tây-Nam-Bắc / cao độ / vận tốc / đồ thị hàm số / hình học / xác suất cây, BẮT BUỘC tự động sinh mảng visualElements (viewBox 0 0 360 280) rõ ràng, chuẩn tỷ lệ, bật dần theo drawAtStep (0, 1, 2...) kèm highlightDiagramIds và diagramNote ngắn gọn tương ứng từng bước!";
+
+    const questionFormatInstruction = isTrueFalse
+      ? "DẠNG CÂU HỎI: Trắc nghiệm ĐÚNG / SAI (a, b, c, d). BẮT BUỘC để crossedOptions rỗng [] ở mọi bước, và điền chính xác `statementVerdicts` ([{ key: \"a\", isTrue: true/false }, ...]) ngay tại bước chốt kết luận cho từng ý a, b, c, d."
+      : "DẠNG CÂU HỎI: Trắc nghiệm 4 lựa chọn (A, B, C, D). Điền `crossedOptions` (VD: [\"C\", \"D\"]) tại bước loại đáp án nhiễu (không bao giờ điền đáp án đúng) và để `statementVerdicts` rỗng [].";
 
     const userPrompt = [
       `THÔNG TIN CÂU HỎI (${questionLabel}):`,
       `Đề bài gốc: ${promptHtml}`,
       `Các phương án:\n${optionsBlock}`,
       correctAnswer ? `Đáp án đúng: ${correctAnswer}` : "Đáp án đúng: (tự xác định chính xác)",
+      questionFormatInstruction,
       imageInstruction,
       teacherSolution
         ? `LỜI GIẢI & MẸO CỦA GIÁO VIÊN (BẮT BUỘC BÁM SÁT 100%):\n${teacherSolution}`
         : "Lời giải giáo viên: Chưa có, hãy giải ngắn gọn, dễ hiểu theo tư duy thi trắc nghiệm THPT.",
       "",
-      `Hãy xuất JSON gồm topicTag và ${minStepsTarget === maxStepsTarget ? minStepsTarget : `${minStepsTarget} đến ${maxStepsTarget}`} steps (ưu tiên đúng 3 ý cô đọng khoảng 25-32 giây cho câu nhận biết/thông hiểu, mỗi ý tối đa 2-3 dòng ngắn). CHỈ bọc công thức toán học trong $...$, KHÔNG bọc chữ tiếng Việt (TCĐ, TCN, Loại, Chọn...) trong $. Giọng nói tự nhiên nối liền mạch, đọc đáp án D là "Đê", KHÔNG chào hỏi, điền rõ inkColor (black/blue/red), crossedOptions khi loại đáp án nhiễu, và promptHighlights nguyên văn từ đề bài.`
+      `Hãy xuất JSON gồm topicTag, visualElements (chỉ điền khi đề không có ảnh gốc và có thể minh họa trực quan) và ${minStepsTarget === maxStepsTarget ? minStepsTarget : `${minStepsTarget} đến ${maxStepsTarget}`} steps. CHỈ bọc công thức toán học trong $...$, KHÔNG bọc chữ tiếng Việt trong $. Viết speech cho tai nghe dễ hình dung không gian, giải thích lý do từng phép tính, nối liền mạch (có thể dùng <break time="0.3s"/> giữa các ý cần nhìn hình), phiên âm chuẩn từ mượn/số thập phân/đáp án D là "Đê", KHÔNG chào hỏi.`
     ].join("\n\n");
 
     const contentParts: Array<
@@ -1561,9 +2020,12 @@ export async function POST(req: NextRequest) {
         questionId,
         questionLabel,
         correctAnswer,
+        isTrueFalse,
         edgeVoiceName,
         rawSteps
       });
+
+    const diagram = normalizeGeneratedDiagram(imageUrl, parsed?.visualElements);
 
     const lesson: AiQuestionLesson = {
       questionId,
@@ -1578,7 +2040,7 @@ export async function POST(req: NextRequest) {
       voiceName: usedVoiceName,
       ttsProvider,
       totalDurationMs,
-      diagram: normalizeDiagram(imageUrl),
+      diagram,
       annotations: teacherAnnotations,
       steps,
       updatedAt: new Date().toISOString()
