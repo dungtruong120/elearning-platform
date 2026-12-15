@@ -70,6 +70,16 @@ function stripHtmlForTeacherBox(raw: any): string {
 
 const SAFE_IMG_URL = /^(https?:|data:image\/|blob:|\/)/i;
 
+function resolveMediaUrl(rawKey: string, mediaMap?: Record<string, string>): string | undefined {
+  if (!rawKey) return undefined;
+  const clean = rawKey.replace(/\$/g, "").trim();
+  if (SAFE_IMG_URL.test(clean)) return clean;
+  if (!mediaMap) return undefined;
+  const candidate = mediaMap[clean] || mediaMap[`$${clean}$`] || mediaMap[rawKey.trim()];
+  if (candidate && SAFE_IMG_URL.test(candidate)) return candidate;
+  return undefined;
+}
+
 function renderCompactMathHtml(text: string, mediaMap?: Record<string, string>): string {
   const cleaned = String(text || "")
     .replace(/<\s*br\s*\/?>/gi, "\n")
@@ -87,8 +97,8 @@ function renderCompactMathHtml(text: string, mediaMap?: Record<string, string>):
       out += escapeHtml(cleaned.slice(last, m.index)).replace(/\n/g, "<br/>");
     }
     if (m[1] !== undefined) {
-      const url = mediaMap?.[m[1].trim()];
-      if (url && SAFE_IMG_URL.test(url)) {
+      const url = resolveMediaUrl(m[1], mediaMap);
+      if (url) {
         out += `<img src="${escapeHtml(url)}" alt="" style="display:inline-block;max-height:7rem;max-width:100%;margin:4px 0;border-radius:6px" />`;
       }
     } else {
@@ -126,7 +136,7 @@ function extractOptionsFromQuestion(q: any): { key: string; textHtml: string }[]
       if (opt && typeof opt === "object") {
         const key = String(opt.key ?? opt.label ?? opt.id ?? letters[idx] ?? idx + 1).trim();
         const textHtml = String(
-          opt.textHtml ?? opt.text_html ?? opt.content ?? opt.text ?? opt.html ?? ""
+          opt.text_html ?? opt.textHtml ?? opt.content ?? opt.text ?? opt.html ?? ""
         ).trim();
         return { key, textHtml };
       }
@@ -140,12 +150,12 @@ function extractImageFromQuestion(q: any, mediaMap?: Record<string, string>): st
   if (direct && SAFE_IMG_URL.test(direct)) return direct;
 
   const prompt = String(
-    q?.content ?? q?.question ?? q?.prompt ?? q?.promptHtml ?? q?.text ?? ""
+    q?.prompt_html ?? q?.promptHtml ?? q?.content ?? q?.question_html ?? q?.question ?? q?.prompt ?? q?.text ?? ""
   );
-  const imgToken = prompt.match(/\[img:\$?([^\]$]+)\$?\]/i);
+  const imgToken = prompt.match(/\[(?:img|image):\s*\$?([^\]$]+)\$?\s*\]/i);
   if (imgToken && imgToken[1]) {
-    const resolved = mediaMap?.[imgToken[1].trim()];
-    if (resolved && SAFE_IMG_URL.test(resolved)) return resolved;
+    const resolved = resolveMediaUrl(imgToken[1], mediaMap);
+    if (resolved) return resolved;
   }
 
   const srcImg = prompt.match(/<img[^>]+src=["']([^"']+)["']/i);
@@ -184,9 +194,35 @@ function flattenExamQuestions(
     const questionNumber =
       Number(q.order_index ?? q.questionNumber ?? q.number ?? seq) || seq;
     const questionId = String(q.id || `q-${sectionIndex}-${questionIndex}-${seq}`).trim();
-    const promptHtml = String(
-      q.content ?? q.question_html ?? q.question ?? q.promptHtml ?? q.prompt ?? q.text ?? ""
+
+    const mergedMediaMap: Record<string, string> = {
+      ...(mediaMap || {}),
+      ...(q.media_map || q.mediaMap || {})
+    };
+
+    const imageUrl = extractImageFromQuestion(q, mergedMediaMap);
+
+    const rawPrompt = String(
+      q.prompt_html ??
+        q.promptHtml ??
+        q.content ??
+        q.question_html ??
+        q.question ??
+        q.prompt ??
+        q.text ??
+        ""
     ).trim();
+
+    const passagePrefix = String(q.group_passage ?? q.passage_html ?? "").trim();
+    const combinedPrompt =
+      passagePrefix && rawPrompt && !rawPrompt.includes(passagePrefix)
+        ? `${passagePrefix}\n\n${rawPrompt}`
+        : rawPrompt || passagePrefix;
+
+    const promptHtml =
+      combinedPrompt ||
+      (imageUrl ? "Quan sát hình vẽ minh họa và chọn phương án đúng." : `Câu hỏi số ${questionNumber}`);
+
     const correctAnswer = String(
       q.correctAnswer ?? q.correct_answer ?? q.answer ?? q.correct ?? q.key ?? ""
     ).trim();
@@ -206,12 +242,12 @@ function flattenExamQuestions(
       isFlatRoot,
       questionId,
       questionNumber,
-      questionLabel: `Câu ${questionNumber}`,
+      questionLabel: q.original_label || `Câu ${questionNumber}`,
       promptHtml,
       options: extractOptionsFromQuestion(q),
       correctAnswer,
       defaultTeacherSolution,
-      imageUrl: extractImageFromQuestion(q, mediaMap),
+      imageUrl,
       aiLesson: existingLesson
     });
   };
@@ -219,7 +255,14 @@ function flattenExamQuestions(
   if (isSections) {
     list.forEach((sec: any, sIdx: number) => {
       if (Array.isArray(sec?.questions)) {
-        sec.questions.forEach((q: any, qIdx: number) => pushQuestion(q, sIdx, qIdx, false));
+        const secMedia = { ...(mediaMap || {}), ...(sec.media_map || sec.mediaMap || {}) };
+        sec.questions.forEach((q: any, qIdx: number) => {
+          const itemBefore = items.length;
+          pushQuestion(q, sIdx, qIdx, false);
+          if (items.length > itemBefore && !items[items.length - 1].imageUrl) {
+            items[items.length - 1].imageUrl = extractImageFromQuestion(q, secMedia);
+          }
+        });
       }
     });
   } else {
@@ -305,10 +348,27 @@ export default function AiLessonGeneratorModal({
   const workingExamRef = useRef<any | null>(exam);
   const abortBatchRef = useRef<boolean>(false);
 
-  const mediaMap = useMemo<Record<string, string>>(
-    () => (workingExam?.media_map || workingExam?.mediaMap || {}) as Record<string, string>,
-    [workingExam]
-  );
+  const mediaMap = useMemo<Record<string, string>>(() => {
+    const merged: Record<string, string> = {
+      ...(workingExam?.media_map || workingExam?.mediaMap || {})
+    };
+    const rootList = Array.isArray(workingExam?.data)
+      ? workingExam.data
+      : Array.isArray(workingExam?.sections)
+        ? workingExam.sections
+        : [];
+    rootList.forEach((sec: any) => {
+      if (sec?.media_map) Object.assign(merged, sec.media_map);
+      if (sec?.mediaMap) Object.assign(merged, sec.mediaMap);
+      if (Array.isArray(sec?.questions)) {
+        sec.questions.forEach((q: any) => {
+          if (q?.media_map) Object.assign(merged, q.media_map);
+          if (q?.mediaMap) Object.assign(merged, q.mediaMap);
+        });
+      }
+    });
+    return merged;
+  }, [workingExam]);
 
   useEffect(() => {
     if (!isOpen || !exam) return;
@@ -325,7 +385,7 @@ export default function AiLessonGeneratorModal({
     setErrorMap({});
     setStatusFilter("all");
     abortBatchRef.current = false;
-  }, [isOpen, exam?.id]);
+  }, [isOpen, exam]);
 
   const questionsList = useMemo(
     () => (workingExam ? flattenExamQuestions(workingExam, mediaMap) : []),
@@ -385,7 +445,7 @@ export default function AiLessonGeneratorModal({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            examId: String(currentExam.id),
+            examId: String(currentExam.id || "exam-default"),
             questionId: item.questionId,
             questionNumber: item.questionNumber,
             questionLabel: item.questionLabel,
