@@ -372,8 +372,10 @@ export default function PracticeExamWorkspace({
     if (!att) return;
     if (att.submission_type === "paper" || att.paper_scan_url || att.omr_raw_data) {
       setPaperReviewAttempt(att);
+    } else if (onReviewAttempt) {
+      onReviewAttempt(att);
     } else {
-      onReviewAttempt?.(att);
+      setPaperReviewAttempt(att);
     }
   };
 
