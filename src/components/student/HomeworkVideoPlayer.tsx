@@ -68,24 +68,16 @@ const ANNOTATION_HEX: Record<TeacherAnnotationItem["color"], string> = {
   slate: "#0F172A"
 };
 
-/** 3 màu mực viết tay chuẩn giáo viên trên iPad (GoodNotes / Notability). */
+/** Màu chữ dòng giải: đen than chuẩn #0F172A, xanh dương cho mẹo / định lý, đỏ cho kết quả cốt lõi. */
 const INK_CLASS: Record<AiInkColor, string> = {
   black: "text-[#0F172A]",
   blue: "text-[#1D4ED8]",
   red: "text-[#DC2626]"
 };
 
-/**
- * Nền giấy vở kẻ ngang học thuật liền mạch:
- * trắng sạch #FFFFFF, dòng kẻ ngang 1px màu xanh nhạt #DBEAFE cách đều 34px,
- * lề dọc đỏ nhạt mảnh bên trái, cuộn đồng bộ theo chữ (backgroundAttachment: "local").
- */
-const NOTEBOOK_PAPER_STYLE: React.CSSProperties = {
-  backgroundColor: "#FFFFFF",
-  backgroundImage:
-    "linear-gradient(to right, transparent 26px, rgba(252, 165, 165, 0.55) 26px, rgba(252, 165, 165, 0.55) 27px, transparent 27px), repeating-linear-gradient(to bottom, transparent 0px, transparent 33px, #DBEAFE 33px, #DBEAFE 34px)",
-  backgroundAttachment: "local"
-};
+/** Màu thương hiệu Trung tâm Tâm Chí Tài (TCT). */
+const TCT_BLUE = "#0B3B8C";
+const TCT_ORANGE = "#F58220";
 
 const cn = (...parts: Array<string | false | null | undefined>) =>
   parts.filter(Boolean).join(" ");
@@ -184,6 +176,20 @@ function stripAccidentalStepPrefix(line: string): string {
       ""
     )
     .trim();
+}
+
+/**
+ * Sửa dữ liệu cũ khi AI lỡ bọc chữ tiếng Việt vào $...$ (VD: `$TCĐ: x = -1$` -> `TCĐ: $x = -1$`)
+ * để KaTeX không biến chữ tiếng Việt thành chữ nghiêng dính liền.
+ */
+function repairVietnameseInsideMath(line: string): string {
+  return String(line || "").replace(/(?<!\$)\$(?!\$)([^$\n]+?)\$(?!\$)/g, (whole, inner: string) => {
+    const m = inner.match(/^\s*([^:=\\{}^_$]{2,40}?)\s*:\s*(.+)$/);
+    if (!m) return whole;
+    const label = m[1].trim();
+    if (!/\p{L}{2,}/u.test(label)) return whole;
+    return `${label}: $${m[2].trim()}$`;
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -409,7 +415,12 @@ function ensureMathWrapped(rawText: string): string {
 }
 
 function splitBoardLatexLines(rawText: string): string[] {
-  const prepared = ensureMathWrapped(rawText);
+  const prepared = ensureMathWrapped(
+    String(rawText || "")
+      .split("\n")
+      .map(repairVietnameseInsideMath)
+      .join("\n")
+  );
   const lines: string[] = [];
   let current = "";
   let inDisplayMath = false;
@@ -1194,13 +1205,15 @@ function buildPromptHighlights(
 }
 
 /* ------------------------------------------------------------------ */
-/* Trải phẳng lời giải thành các dòng viết tay liền mạch (Click-to-Seek)*/
+/* Trải phẳng lời giải thành các dòng liền mạch (Click-to-Seek)        */
 /* ------------------------------------------------------------------ */
 
 interface NotebookLineItem {
   key: string;
   stepIndex: number;
   lineIndexInStep: number;
+  /** "heading": tiêu đề ý có chấm tròn đỏ; "line": dòng biến đổi thụt lề bên dưới. */
+  kind: "heading" | "line";
   text: string;
   lineStartMs: number;
   lineEndMs: number;
@@ -1208,10 +1221,18 @@ interface NotebookLineItem {
   emphasis: "none" | "underline" | "ellipse";
 }
 
-function computeLineWindows(lines: string[]): Array<{ start: number; end: number }> {
+/** Tiêu đề ý chỉ chiếm một nhịp ngắn trong cửa sổ thời gian của bước; các dòng biến đổi chia theo độ dài. */
+const HEADING_WEIGHT = 6;
+
+function computeLineWindows(
+  lines: string[],
+  hasHeading: boolean
+): Array<{ start: number; end: number }> {
   if (lines.length === 0) return [];
-  const weights = lines.map((line) =>
-    Math.max(14, line.replace(/\\[a-zA-Z]+/g, "x").replace(/[\s${}]/g, "").length)
+  const weights = lines.map((line, i) =>
+    hasHeading && i === 0
+      ? HEADING_WEIGHT
+      : Math.max(14, line.replace(/\\[a-zA-Z]+/g, "x").replace(/[\s${}]/g, "").length)
   );
   const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
   let acc = 0;
@@ -1223,15 +1244,26 @@ function computeLineWindows(lines: string[]): Array<{ start: number; end: number
   });
 }
 
+/** Chuẩn hóa tiêu đề ý: bỏ tiền tố "Bước n:" và nhãn máy móc kiểu "Ý 1". */
+function cleanStepHeading(rawTitle?: string): string {
+  const cleaned = stripAccidentalStepPrefix(String(rawTitle || "").replace(/\s*\n\s*/g, " "));
+  if (!cleaned) return "";
+  if (/^Ý\s*\d+$/i.test(cleaned)) return "";
+  return cleaned;
+}
+
 function buildNotebookLines(lesson: AiQuestionLesson | undefined): NotebookLineItem[] {
   if (!lesson || !Array.isArray(lesson.steps) || lesson.steps.length === 0) return [];
   const out: NotebookLineItem[] = [];
   const lastStepIdx = lesson.steps.length - 1;
 
   lesson.steps.forEach((step, sIdx) => {
-    const lines = splitBoardLatexLines(step.boardLatex || "");
-    if (lines.length === 0) return;
-    const windows = computeLineWindows(lines);
+    const bodyLines = splitBoardLatexLines(step.boardLatex || "");
+    const heading = cleanStepHeading(step.boardTitle);
+    if (bodyLines.length === 0 && !heading) return;
+
+    const allTexts = heading ? [heading, ...bodyLines] : bodyLines;
+    const windows = computeLineWindows(allTexts, Boolean(heading));
     const span = Math.max(1, step.endMs - step.startMs);
     const isFinalStep = sIdx === lastStepIdx;
 
@@ -1249,9 +1281,10 @@ function buildNotebookLines(lesson: AiQuestionLesson | undefined): NotebookLineI
           ? "red"
           : "black";
 
-    lines.forEach((lineText, lIdx) => {
+    allTexts.forEach((lineText, lIdx) => {
+      const isHeading = Boolean(heading) && lIdx === 0;
       const win = windows[lIdx] ?? { start: 0, end: 1 };
-      const isLastLine = lIdx === lines.length - 1;
+      const isLastLine = lIdx === allTexts.length - 1 && !isHeading;
 
       let emphasis: NotebookLineItem["emphasis"] = "none";
       if (
@@ -1268,10 +1301,11 @@ function buildNotebookLines(lesson: AiQuestionLesson | undefined): NotebookLineI
         key: `${lesson.questionId}-s${sIdx}-l${lIdx}`,
         stepIndex: sIdx,
         lineIndexInStep: lIdx,
+        kind: isHeading ? "heading" : "line",
         text: lineText,
         lineStartMs: Math.round(step.startMs + win.start * span),
         lineEndMs: Math.round(step.startMs + win.end * span),
-        inkColor: emphasis === "ellipse" ? "red" : inferredInk,
+        inkColor: isHeading ? "black" : emphasis === "ellipse" ? "red" : inferredInk,
         emphasis
       });
     });
@@ -1312,7 +1346,7 @@ function TeacherAnnotationsOverlay({
           const strokeWidth = isCurrent ? 2.2 : 1.65;
           const opacity = isCurrent ? 1 : 0.82;
 
-       if (ann.kind === "dashed_line") {
+          if (ann.kind === "dashed_line") {
             const x2 = ann.x2 ?? ann.x1;
             const y2 = ann.y2 ?? ann.y1;
             return (
@@ -1331,7 +1365,8 @@ function TeacherAnnotationsOverlay({
               />
             );
           }
-        if (ann.kind === "solid_line") {
+
+          if (ann.kind === "solid_line") {
             const x2 = ann.x2 ?? ann.x1;
             const y2 = ann.y2 ?? ann.y1;
             return (
@@ -1688,7 +1723,7 @@ function TopQuestionVisual({
             alt={"Hình minh họa " + lesson.questionLabel}
             className={cn(
               "block max-w-full w-auto h-auto bg-white mix-blend-multiply select-none",
-              isFullscreen ? "max-h-[195px]" : "max-h-[138px] lg:max-h-[152px]"
+              isFullscreen ? "max-h-[40vh]" : "max-h-[150px] lg:max-h-[168px]"
             )}
           />
           {teacherAnnotations.length > 0 && (
@@ -1705,7 +1740,7 @@ function TopQuestionVisual({
           <div
             className={cn(
               "relative w-full",
-              isFullscreen ? "max-w-[260px]" : "max-w-[205px]"
+              isFullscreen ? "max-w-[380px]" : "max-w-[240px]"
             )}
             style={{ aspectRatio: "360 / 280" }}
           >
@@ -1736,11 +1771,151 @@ function TopQuestionVisual({
           initial={{ opacity: 0, y: 3 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.22 }}
-          className="mt-1.5 text-center text-[11px] text-slate-600 leading-snug px-1"
+          className={cn(
+            "mt-1.5 text-center text-slate-600 leading-snug px-1",
+            isFullscreen ? "text-[13px]" : "text-[11.5px]"
+          )}
         >
           <MathTextRenderer text={diagramNote} mediaMap={mediaMap} />
         </motion.p>
       )}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Dải header thương hiệu TCT TÂM CHÍ TÀI trên đỉnh khung video 16:9   */
+/* ------------------------------------------------------------------ */
+
+function TctLogoMark() {
+  return (
+    <svg
+      viewBox="0 0 96 46"
+      className="h-9 w-auto shrink-0"
+      role="img"
+      aria-label="TCT Tâm Chí Tài"
+    >
+      {/* Bóng khối cam lệch phải và dưới */}
+      <polygon points="7,7 79,7 93,21 93,43 7,43" fill={TCT_ORANGE} />
+      {/* Khung chính nền trắng viền xanh đậm, vát chéo góc phải */}
+      <polygon
+        points="2,2 74,2 88,16 88,38 2,38"
+        fill="#FFFFFF"
+        stroke={TCT_BLUE}
+        strokeWidth="2"
+        strokeLinejoin="miter"
+      />
+      {/* Chữ T thứ nhất */}
+      <rect x="8" y="8" width="22" height="5" fill={TCT_BLUE} />
+      <rect x="16" y="8" width="6" height="18" fill={TCT_BLUE} />
+      {/* Chữ C */}
+      <path
+        d="M 52 12 A 7 7 0 1 0 52 22"
+        fill="none"
+        stroke={TCT_BLUE}
+        strokeWidth="5"
+        strokeLinecap="butt"
+      />
+      {/* Điểm cắt trái tim nhỏ màu trắng ở thân chữ C */}
+      <path
+        d="M 40.1 19.3 C 37.1 17.2 38.3 14.7 40.1 16.1 C 41.9 14.7 43.1 17.2 40.1 19.3 Z"
+        fill="#FFFFFF"
+      />
+      {/* Chữ T thứ hai */}
+      <rect x="58" y="8" width="22" height="5" fill={TCT_BLUE} />
+      <rect x="66" y="8" width="6" height="18" fill={TCT_BLUE} />
+      <text
+        x="45"
+        y="34.6"
+        textAnchor="middle"
+        fontSize="6.4"
+        fontWeight="800"
+        fill={TCT_BLUE}
+        fontFamily="Arial, Helvetica, sans-serif"
+        textLength="70"
+        lengthAdjust="spacingAndGlyphs"
+      >
+        TÂM CHÍ TÀI
+      </text>
+    </svg>
+  );
+}
+
+function TctBrandBanner({
+  items,
+  activeId,
+  onSelect
+}: {
+  items: Array<{ id: string; number: number }>;
+  activeId?: string;
+  onSelect: (id: string) => void;
+}) {
+  return (
+    <div
+      onClick={(e) => e.stopPropagation()}
+      className="@container shrink-0 bg-white border-b border-slate-200/90 px-3 py-1.5 cursor-default"
+    >
+      <div className="flex items-center gap-3">
+        <TctLogoMark />
+        <span className="hidden @xl:block min-w-0 truncate italic text-[11.5px] font-light text-[#0B3B8C]">
+          Chuyên luyện thi vào 10, HSA, TSA và THPT
+        </span>
+
+        <div className="flex-1" />
+
+        <div className="hidden @xl:flex items-center gap-1 shrink-0">
+          <span
+            aria-hidden
+            className="block w-4 h-6 bg-[#F58220]"
+            style={{ transform: "skewX(-24deg)" }}
+          />
+          <span
+            aria-hidden
+            className="block w-4 h-6 bg-[#F58220]"
+            style={{ transform: "skewX(-24deg)" }}
+          />
+          <span
+            className="hidden @3xl:flex items-center h-7 px-4 border-2 border-[#0B3B8C] bg-white"
+            style={{ transform: "skewX(-24deg)" }}
+          >
+            <span
+              className="block italic text-[11px] font-medium text-[#0B3B8C] whitespace-nowrap"
+              style={{ transform: "skewX(24deg)" }}
+            >
+              Chuyên Toán Tư Duy - Trắc Nghiệm Tia Chớp
+            </span>
+          </span>
+        </div>
+
+        {items.length > 0 && (
+          <div
+            role="group"
+            aria-label="Tiến độ các câu"
+            className="flex items-center gap-1 max-w-[42%] overflow-x-auto pl-2 border-l border-slate-200/90 [scrollbar-width:none]"
+          >
+            {items.map((it) => {
+              const active = it.id === activeId;
+              return (
+                <button
+                  key={it.id}
+                  type="button"
+                  onClick={() => onSelect(it.id)}
+                  aria-label={"Câu " + it.number}
+                  aria-current={active ? "true" : undefined}
+                  className={cn(
+                    "shrink-0 min-w-6 h-6 px-1.5 rounded text-[11px] font-bold tabular-nums transition cursor-pointer border",
+                    active
+                      ? "bg-[#0B3B8C] border-[#0B3B8C] text-white"
+                      : "bg-white border-slate-200/90 text-[#0B3B8C] hover:bg-slate-50"
+                  )}
+                >
+                  {it.number}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -1841,7 +2016,7 @@ export default function HomeworkVideoPlayer({
   const timelineRef = useRef(timeline);
   const draggingRef = useRef(false);
   const rootRef = useRef<HTMLDivElement>(null);
-  const barRef = useRef<HTMLDivElement>(null);
+  const frameRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   const preloadAudioRef = useRef<HTMLAudioElement>(null);
   const activeAudioSrcRef = useRef<string>("");
@@ -1861,31 +2036,6 @@ export default function HomeworkVideoPlayer({
   voiceOnRef.current = voiceOn;
   totalRef.current = totalMs;
   timelineRef.current = timeline;
-
-  /* ---- Nạp Google Font Patrick Hand (chữ viết tay tiếng Việt rõ nét) ---- */
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    const fontLinkId = "tct-patrick-hand-font";
-    if (!document.getElementById(fontLinkId)) {
-      const link = document.createElement("link");
-      link.id = fontLinkId;
-      link.rel = "stylesheet";
-      link.href = "https://fonts.googleapis.com/css2?family=Patrick+Hand&display=swap";
-      document.head.appendChild(link);
-    }
-
-    const styleId = "tct-ipad-notebook-style";
-    if (!document.getElementById(styleId)) {
-      const style = document.createElement("style");
-      style.id = styleId;
-      style.textContent = [
-        ".tct-ipad-paper { font-family: 'Patrick Hand', 'Segoe UI', cursive, sans-serif; }",
-        ".tct-ipad-paper .katex { font-size: 0.9em; color: inherit; }",
-        ".tct-ipad-paper .katex-display { margin: 0.15rem 0; text-align: left; overflow-x: auto; overflow-y: hidden; }"
-      ].join("\n");
-      document.head.appendChild(style);
-    }
-  }, []);
 
   useEffect(() => {
     if (hasAnyRealAudio) setVoiceOn(true);
@@ -2331,15 +2481,15 @@ export default function HomeworkVideoPlayer({
     container.scrollTo({ top: targetTop, behavior: "smooth" });
   }, [lessonId, activeLineKey, showAllSolution]);
 
-  /* ---- Toàn màn hình ---- */
+  /* ---- Toàn màn hình: chỉ phóng to khung video 16:9 (frameRef), không lộ giao diện web phía ngoài ---- */
   useEffect(() => {
-    const onChange = () => setIsFullscreen(document.fullscreenElement === rootRef.current);
+    const onChange = () => setIsFullscreen(document.fullscreenElement === frameRef.current);
     document.addEventListener("fullscreenchange", onChange);
     return () => document.removeEventListener("fullscreenchange", onChange);
   }, []);
 
   const toggleFullscreen = () => {
-    const el = rootRef.current;
+    const el = frameRef.current;
     if (!el) return;
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => undefined);
@@ -2415,27 +2565,28 @@ export default function HomeworkVideoPlayer({
     [seg, seekToGlobalMs]
   );
 
-  /* ---- Thanh tua tổng hợp ---- */
-  const msFromEvent = (clientX: number) => {
-    const rect = barRef.current?.getBoundingClientRect();
+  /* ---- Thanh tua tổng hợp (dùng chung cho thanh thường & thanh điều khiển fullscreen) ---- */
+  const msFromEvent = (clientX: number, el: HTMLElement) => {
+    const rect = el.getBoundingClientRect();
     if (!rect || rect.width === 0) return { pct: 0, ms: 0 };
     const pct = clamp((clientX - rect.left) / rect.width, 0, 1);
     return { pct, ms: pct * totalMs };
   };
 
-  const onBarMouseMove = (e: React.MouseEvent) => setHover(msFromEvent(e.clientX));
-  const onBarPointerDown = (e: React.PointerEvent) => {
+  const onBarMouseMove = (e: React.MouseEvent<HTMLElement>) =>
+    setHover(msFromEvent(e.clientX, e.currentTarget));
+  const onBarPointerDown = (e: React.PointerEvent<HTMLElement>) => {
     draggingRef.current = true;
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    seekToGlobalMs(msFromEvent(e.clientX).ms);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    seekToGlobalMs(msFromEvent(e.clientX, e.currentTarget).ms);
   };
-  const onBarPointerMove = (e: React.PointerEvent) => {
-    if (draggingRef.current) seekToGlobalMs(msFromEvent(e.clientX).ms);
+  const onBarPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    if (draggingRef.current) seekToGlobalMs(msFromEvent(e.clientX, e.currentTarget).ms);
   };
-  const onBarPointerUp = (e: React.PointerEvent) => {
+  const onBarPointerUp = (e: React.PointerEvent<HTMLElement>) => {
     draggingRef.current = false;
     try {
-      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+      e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {}
   };
   const onBarKeyDown = (e: React.KeyboardEvent) => {
@@ -2459,69 +2610,298 @@ export default function HomeworkVideoPlayer({
   };
 
   /* ---------------------------------------------------------------- */
-  /* Render tờ giấy giải đề iPad 2 tầng (Đề + Hình trên, Vở viết dưới) */
+  /* Thanh tua dùng chung + Render khung video bài giảng studio 16:9   */
   /* ---------------------------------------------------------------- */
+
+  const renderSeekBar = (dark: boolean) => (
+    <div
+      role="slider"
+      tabIndex={0}
+      aria-label="Thanh tua bài giảng"
+      aria-valuemin={0}
+      aria-valuemax={Math.round(totalMs / 1000)}
+      aria-valuenow={Math.round(globalMs / 1000)}
+      aria-valuetext={formatTime(globalMs) + " / " + formatTime(totalMs)}
+      onKeyDown={onBarKeyDown}
+      onMouseMove={onBarMouseMove}
+      onMouseLeave={() => setHover(null)}
+      onPointerDown={onBarPointerDown}
+      onPointerMove={onBarPointerMove}
+      onPointerUp={onBarPointerUp}
+      className="group relative h-5 flex items-center cursor-pointer touch-none outline-none"
+    >
+      <div
+        className={cn(
+          "relative w-full h-1.5 group-hover:h-2.5 transition-all rounded-full overflow-hidden",
+          dark ? "bg-white/30" : "bg-slate-200"
+        )}
+      >
+        <div
+          className={cn("absolute inset-y-0 left-0", dark ? "bg-[#60A5FA]" : "bg-[#1D4ED8]")}
+          style={{ width: progressPct + "%" }}
+        />
+        {chapterMarkers.map((pct, i) => (
+          <span
+            key={i}
+            className="absolute inset-y-0 w-[2px] -translate-x-1/2 bg-white"
+            style={{ left: pct + "%" }}
+          />
+        ))}
+      </div>
+      <span
+        className={cn(
+          "absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full border-2 border-white opacity-0 group-hover:opacity-100 transition-opacity",
+          dark ? "bg-[#60A5FA]" : "bg-[#1D4ED8]"
+        )}
+        style={{ left: progressPct + "%" }}
+      />
+      {hover && hoverSeg && (
+        <div
+          className="pointer-events-none absolute bottom-full mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md bg-slate-900 text-white text-[11px] font-medium px-2 py-1 z-40"
+          style={{ left: clamp(hover.pct * 100, 8, 92) + "%" }}
+        >
+          {formatTime(hover.ms) + " • " + hoverSeg.title}
+        </div>
+      )}
+    </div>
+  );
+
+  const bannerItems = shownLessons.map((l) => ({ id: l.questionId, number: l.questionNumber }));
+
+  const selectLessonFromBanner = (id: string) => {
+    const target = shownLessons.find((l) => l.questionId === id);
+    if (!target) return;
+    playingRef.current = true;
+    jumpToLesson(target);
+    setPlaying(true);
+  };
+
+  /** Dòng bắt đầu bằng ký hiệu suy ra (⇒ / ⇔) tự làm dấu đầu dòng, không thêm dấu chấm "•". */
+  const startsWithImplication = (text: string) =>
+    /^\s*\$\$?\s*\\(?:Rightarrow|Leftrightarrow|implies|iff|to)\b/.test(text);
 
   const renderCurrentScene = () => {
     if (!lesson) {
       return (
-        <div className="flex-1 min-h-0 flex items-center justify-center bg-white text-xs text-slate-400">
+        <div className="flex-1 min-h-0 flex items-center justify-center bg-[#F1F5F9] text-xs text-slate-400">
           Chưa có bài giảng bảng trắng AI cho đề này.
         </div>
       );
     }
 
     const correctKey = String(lesson.correctAnswer || "").trim().toUpperCase();
+    const headingSize = isFullscreen ? "text-[17px] sm:text-[18px]" : "text-[14.5px] sm:text-[15.5px]";
+    const bodySize = isFullscreen ? "text-[16px] sm:text-[17px]" : "text-[14px] sm:text-[15px]";
 
     return (
-      <div className="flex-1 min-h-0 flex flex-col bg-white">
-        {/* TẦNG TRÊN: ĐỀ BÀI & HÌNH VẼ (2 CỘT NGANG TRÊN DESKTOP, 1 ẢNH DUY NHẤT, KHÔNG LẶP) */}
-        <div className="shrink-0 bg-white border-b border-slate-200/90 px-4 py-2.5">
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
-            {/* Cột trái: Câu hỏi + 4 đáp án A, B, C, D */}
-            <div className={cn("min-w-0", hasVisual ? "md:col-span-8" : "md:col-span-12")}>
-              <div className="text-[13px] sm:text-[13.5px] text-slate-900 leading-relaxed">
-                <span className="font-bold text-[#1D4ED8] mr-1.5">
-                  {"Câu " + lesson.questionNumber + "."}
-                </span>
-                <MathTextRenderer
-                  text={cleanPromptText}
-                  mediaMap={mediaMap}
-                  highlights={promptHighlights}
-                />
-              </div>
+      <div
+        className={cn(
+          "flex-1 min-h-0 flex flex-col gap-2 bg-[#F1F5F9] p-2.5",
+          isFullscreen && "pb-[88px]"
+        )}
+      >
+        {/* KHUNG ĐỀ BÀI PHÍA TRÊN: nền xanh nhạt, đề sạch (không token ảnh) + 4 đáp án xếp ngang */}
+        <div className="shrink-0 max-h-[46%] overflow-y-auto rounded-lg bg-[#F0F6FF] border border-blue-100/80 px-3.5 py-2.5">
+          <div
+            className={cn(
+              "text-slate-900 leading-relaxed",
+              isFullscreen ? "text-[16px]" : "text-[13px] sm:text-[13.5px]"
+            )}
+          >
+            <span className="font-bold text-[#0B3B8C] mr-1.5">
+              {"Câu " + lesson.questionNumber + "."}
+            </span>
+            <MathTextRenderer
+              text={cleanPromptText}
+              mediaMap={mediaMap}
+              highlights={promptHighlights}
+            />
+          </div>
 
-              {lesson.options && lesson.options.length > 0 && (
-                <div className="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-x-3 gap-y-1.5">
-                  {lesson.options.map((o) => {
-                    const optKey = String(o.key || "").trim().toUpperCase();
-                    const isCrossed = crossedOptionsSet.has(optKey);
-                    const isRight = answerRevealed && optKey === correctKey;
+          {lesson.options && lesson.options.length > 0 && (
+            <div className="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-x-3 gap-y-1.5">
+              {lesson.options.map((o) => {
+                const optKey = String(o.key || "").trim().toUpperCase();
+                const isCrossed = crossedOptionsSet.has(optKey);
+                const isRight = answerRevealed && optKey === correctKey;
+
+                return (
+                  <div key={o.key} className="relative flex items-center min-w-0 py-0.5">
+                    <div
+                      className={cn(
+                        "relative inline-flex items-baseline gap-1 px-1.5 py-0.5 leading-snug transition-colors max-w-full",
+                        isFullscreen ? "text-[15px]" : "text-[12.5px]",
+                        isRight
+                          ? "text-[#DC2626] font-bold"
+                          : isCrossed
+                            ? "text-slate-400"
+                            : "text-slate-800"
+                      )}
+                    >
+                      <span className="font-bold shrink-0">{o.key + "."}</span>
+                      <MathTextRenderer text={o.textHtml} mediaMap={mediaMap} className="min-w-0" />
+
+                      {isCrossed && <HandDrawnStrike color={PEN_RED} />}
+                      {isRight && <HandDrawnEllipse color={PEN_RED} strokeWidth={2} />}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* KHU VỰC CHÍNH: 2 khung trắng sạch trên nền xám nhạt (62% lời giải / 38% hình minh họa) */}
+        <div
+          className={cn(
+            "flex-1 min-h-0 grid gap-2.5 grid-cols-1",
+            hasVisual && "lg:grid-cols-[62fr_38fr]"
+          )}
+        >
+          {/* KHUNG TRÁI: Lời giải chi tiết (font sans-serif chuẩn, KaTeX sắc nét) */}
+          <div className="relative min-h-[240px] lg:min-h-0 flex flex-col rounded-lg bg-white border border-slate-200/90 overflow-hidden">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowAllSolution((v) => !v);
+              }}
+              className={cn(
+                "absolute top-2 right-3 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition cursor-pointer shadow-2xs",
+                showAllSolution
+                  ? "bg-blue-50 border-blue-200 text-[#1D4ED8]"
+                  : "bg-white/95 border-slate-200/90 text-slate-600 hover:text-[#1D4ED8] hover:border-blue-200"
+              )}
+              title={
+                showAllSolution
+                  ? "Quay lại chế độ viết theo giọng giảng"
+                  : "Xem nhanh toàn bộ lời giải"
+              }
+            >
+              {showAllSolution ? (
+                <>
+                  <EyeOff className="w-3.5 h-3.5" />
+                  <span>Viết theo giọng giảng</span>
+                </>
+              ) : (
+                <>
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Hiện toàn bộ lời giải</span>
+                </>
+              )}
+            </button>
+
+            <div
+              ref={stepsScrollRef}
+              className="relative flex-1 min-h-0 overflow-y-auto px-4 py-3 font-sans text-[#0F172A] [&_.katex-display]:my-1 [&_.katex-display]:text-left [&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden"
+            >
+              {notebookLines.length === 0 ? (
+                <p className="text-sm text-slate-400">Bấm Phát để nghe giảng và xem lời giải.</p>
+              ) : (
+                <div className="flex flex-col">
+                  {notebookLines.map((line, idx) => {
+                    const isBeforeStartPaused = !playing && localMs <= 5;
+                    const visibleByTime =
+                      showAllSolution ||
+                      (isBeforeStartPaused ? line.stepIndex === 0 : idx <= activeLineIndex);
+
+                    if (!visibleByTime) return null;
+
+                    const isHeading = line.kind === "heading";
+                    const isCurrentLine = idx === activeLineIndex;
+                    let linePct = 100;
+                    if (!showAllSolution && !isBeforeStartPaused && isCurrentLine) {
+                      const dur = Math.max(1, line.lineEndMs - line.lineStartMs);
+                      const rawRatio = clamp((localMs - line.lineStartMs) / dur, 0, 1);
+                      linePct = clamp(rawRatio / 0.88, 0, 1) * 100;
+                    }
+
+                    const isWritingLine =
+                      !showAllSolution &&
+                      playing &&
+                      isCurrentLine &&
+                      linePct > 0.5 &&
+                      linePct < 98;
+                    const revealStyle: React.CSSProperties | undefined =
+                      !showAllSolution && isCurrentLine && linePct < 98
+                        ? { clipPath: `inset(-10px ${100 - linePct}% -10px -8px)` }
+                        : undefined;
+
+                    const showEllipse = line.emphasis === "ellipse" && linePct >= 95;
+                    const showUnderline = line.emphasis === "underline" && linePct >= 95;
+                    const implication = !isHeading && startsWithImplication(line.text);
 
                     return (
                       <div
-                        key={o.key}
-                        className="relative flex items-center min-w-0 py-0.5"
+                        key={line.key}
+                        ref={(node) => {
+                          lineRefsMap.current[line.key] = node;
+                        }}
+                        role="button"
+                        tabIndex={0}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSeekToLine(line);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            handleSeekToLine(line);
+                          }
+                        }}
+                        title="Bấm để nghe lại từ dòng này"
+                        className={cn(
+                          "group relative flex items-start gap-2 rounded-md px-2 py-[3px] -mx-2 leading-relaxed cursor-pointer transition-colors hover:bg-blue-50/60",
+                          isHeading
+                            ? cn("mt-2.5 first:mt-0 font-semibold", headingSize)
+                            : cn("pl-6", bodySize),
+                          INK_CLASS[line.inkColor],
+                          showAllSolution && isCurrentLine && "bg-blue-50/60",
+                          idx === 0 && "pr-40"
+                        )}
                       >
-                        <div
-                          className={cn(
-                            "relative inline-flex items-baseline gap-1 px-1.5 py-0.5 text-[12.5px] leading-snug transition-colors max-w-full",
-                            isRight
-                              ? "text-[#DC2626] font-bold"
-                              : isCrossed
-                                ? "text-slate-400"
-                                : "text-slate-800"
-                          )}
-                        >
-                          <span className="font-bold shrink-0">{o.key + "."}</span>
-                          <MathTextRenderer
-                            text={o.textHtml}
-                            mediaMap={mediaMap}
-                            className="min-w-0"
+                        {isHeading ? (
+                          <span
+                            aria-hidden
+                            className="shrink-0 mt-[0.62em] w-2 h-2 rounded-full bg-[#DC2626]"
                           />
+                        ) : implication ? (
+                          <span aria-hidden className="shrink-0 w-2" />
+                        ) : (
+                          <span
+                            aria-hidden
+                            className="shrink-0 w-2 text-center text-slate-400 select-none"
+                          >
+                            •
+                          </span>
+                        )}
 
-                          {isCrossed && <HandDrawnStrike color={PEN_RED} />}
-                          {isRight && <HandDrawnEllipse color={PEN_RED} strokeWidth={2} />}
+                        <div className="relative min-w-0 max-w-full">
+                          <div
+                            style={revealStyle}
+                            className={cn(
+                              "relative inline-block max-w-full",
+                              showEllipse && "px-2 font-semibold"
+                            )}
+                          >
+                            <MathTextRenderer text={line.text} mediaMap={mediaMap} />
+                            {showUnderline && <HandDrawnUnderline color={PEN_RED} />}
+                            {showEllipse && <HandDrawnEllipse color={PEN_RED} strokeWidth={2} />}
+                          </div>
+
+                          {isWritingLine && (
+                            <span
+                              aria-hidden
+                              className="pointer-events-none absolute top-1/2 -translate-y-1/2 translate-x-0.5 flex items-center"
+                              style={{ left: `${linePct}%` }}
+                            >
+                              <PenTool
+                                className="w-3.5 h-3.5 text-[#1D4ED8] drop-shadow-[0_1px_1px_rgba(255,255,255,0.95)]"
+                                strokeWidth={2.2}
+                              />
+                            </span>
+                          )}
                         </div>
                       </div>
                     );
@@ -2529,163 +2909,24 @@ export default function HomeworkVideoPlayer({
                 </div>
               )}
             </div>
-
-            {/* Cột phải: Duy nhất 1 bức ảnh gốc + Vector chú thích của giáo viên */}
-            {hasVisual && (
-              <div className="md:col-span-4 flex items-center justify-center md:border-l md:border-slate-100 md:pl-3">
-                <TopQuestionVisual
-                  lesson={lesson}
-                  resolvedImageUrl={resolvedImageUrl}
-                  stepIdx={stepIdx}
-                  showAll={showAllSolution}
-                  highlightIds={highlightIds}
-                  diagramNote={currentStep?.diagramNote}
-                  isFullscreen={isFullscreen}
-                  mediaMap={mediaMap}
-                />
-              </div>
-            )}
           </div>
+
+          {/* KHUNG PHẢI: Hình minh họa duy nhất (chỉ hiện khi câu có ảnh / đồ thị) */}
+          {hasVisual && (
+            <div className="min-h-[200px] lg:min-h-0 rounded-lg bg-white border border-slate-200/90 overflow-y-auto p-3 flex items-center justify-center">
+              <TopQuestionVisual
+                lesson={lesson}
+                resolvedImageUrl={resolvedImageUrl}
+                stepIdx={stepIdx}
+                showAll={showAllSolution}
+                highlightIds={highlightIds}
+                diagramNote={currentStep?.diagramNote}
+                isFullscreen={isFullscreen}
+                mediaMap={mediaMap}
+              />
+            </div>
+          )}
         </div>
-
-        {/* TẦNG DƯỚI: TRANG VỞ KẺ NGANG VIẾT TAY LIỀN MẠCH (KHÔNG BOX BƯỚC, CLICK-TO-SEEK) */}
-        <div className="relative flex-1 min-h-[220px] lg:min-h-0 flex flex-col">
-          {/* Nút Quick View tinh tế góc trên phải trang vở */}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setShowAllSolution((v) => !v);
-            }}
-            className={cn(
-              "absolute top-2 right-3 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition cursor-pointer shadow-2xs",
-              showAllSolution
-                ? "bg-blue-50 border-blue-200 text-[#1D4ED8]"
-                : "bg-white/95 border-slate-200/90 text-slate-600 hover:text-[#1D4ED8] hover:border-blue-200"
-            )}
-            title={
-              showAllSolution
-                ? "Quay lại chế độ viết theo giọng giảng"
-                : "Xem nhanh toàn bộ lời giải"
-            }
-          >
-            {showAllSolution ? (
-              <>
-                <EyeOff className="w-3.5 h-3.5" />
-                <span>Viết theo giọng giảng</span>
-              </>
-            ) : (
-              <>
-                <Eye className="w-3.5 h-3.5" />
-                <span>Hiện toàn bộ lời giải</span>
-              </>
-            )}
-          </button>
-
-          <div
-            ref={stepsScrollRef}
-            style={NOTEBOOK_PAPER_STYLE}
-            className="tct-ipad-paper flex-1 min-h-0 max-h-[340px] lg:max-h-none overflow-y-auto pl-10 pr-4 pt-2.5 pb-8"
-          >
-            {notebookLines.length === 0 ? (
-              <p className="text-sm text-slate-400 leading-[34px]">
-                Bấm Phát để nghe giảng và xem bài viết tay.
-              </p>
-            ) : (
-              <div className="flex flex-col">
-                {notebookLines.map((line, idx) => {
-                  const isBeforeStartPaused = !playing && localMs <= 5;
-                  const visibleByTime =
-                    showAllSolution ||
-                    (isBeforeStartPaused ? line.stepIndex === 0 : idx <= activeLineIndex);
-
-                  if (!visibleByTime) return null;
-
-                  const isCurrentLine = idx === activeLineIndex;
-                  let linePct = 100;
-                  if (!showAllSolution && !isBeforeStartPaused && isCurrentLine) {
-                    const dur = Math.max(1, line.lineEndMs - line.lineStartMs);
-                    const rawRatio = clamp((localMs - line.lineStartMs) / dur, 0, 1);
-                    linePct = clamp(rawRatio / 0.88, 0, 1) * 100;
-                  }
-
-                  const isWritingLine =
-                    !showAllSolution && playing && isCurrentLine && linePct > 0.5 && linePct < 98;
-                  const revealStyle: React.CSSProperties | undefined =
-                    !showAllSolution && isCurrentLine && linePct < 98
-                      ? { clipPath: `inset(-10px ${100 - linePct}% -10px -8px)` }
-                      : undefined;
-
-                  const showEllipse = line.emphasis === "ellipse" && linePct >= 95;
-                  const showUnderline = line.emphasis === "underline" && linePct >= 95;
-
-                  return (
-                    <div
-                      key={line.key}
-                      ref={(node) => {
-                        lineRefsMap.current[line.key] = node;
-                      }}
-                      role="button"
-                      tabIndex={0}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleSeekToLine(line);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          handleSeekToLine(line);
-                        }
-                      }}
-                      title="Bấm để nghe lại từ dòng này"
-                      className={cn(
-                        "group relative min-h-[34px] leading-[34px] text-[17px] sm:text-[18px] tracking-[0.01em] rounded px-1.5 -mx-1.5 cursor-pointer transition-colors hover:bg-blue-50/45",
-                        INK_CLASS[line.inkColor],
-                        showAllSolution && isCurrentLine && "bg-blue-50/50",
-                        idx === 0 && "pr-36"
-                      )}
-                    >
-                      <div className="relative inline-block max-w-full align-top">
-                        <div
-                          style={revealStyle}
-                          className={cn(
-                            "relative inline-block max-w-full",
-                            showEllipse && "px-2 font-semibold"
-                          )}
-                        >
-                          <MathTextRenderer text={line.text} mediaMap={mediaMap} />
-                          {showUnderline && <HandDrawnUnderline color={PEN_RED} />}
-                          {showEllipse && <HandDrawnEllipse color={PEN_RED} strokeWidth={2} />}
-                        </div>
-
-                        {isWritingLine && (
-                          <span
-                            aria-hidden
-                            className="pointer-events-none absolute top-1/2 -translate-y-1/2 translate-x-0.5 flex items-center"
-                            style={{ left: `${linePct}%` }}
-                          >
-                            <PenTool
-                              className="w-3.5 h-3.5 text-[#1D4ED8] drop-shadow-[0_1px_1px_rgba(255,255,255,0.95)]"
-                              strokeWidth={2.2}
-                            />
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* PHỤ ĐỀ (ẨN MẶC ĐỊNH — BẬT KHI HỌC SINH BẤM NÚT CC) */}
-        {subsOn && (
-          <div className="shrink-0 bg-slate-900 text-white px-4 py-2 min-h-[38px] flex items-center justify-center text-center text-xs sm:text-[13px] leading-snug">
-            {cleanSpeechForDisplay(currentStep?.speech)}
-          </div>
-        )}
       </div>
     );
   };
@@ -2694,10 +2935,7 @@ export default function HomeworkVideoPlayer({
     <div
       ref={rootRef}
       aria-label={"Bảng giảng AI: " + examTitle}
-      className={cn(
-        "w-full flex flex-col gap-3",
-        isFullscreen && "h-full bg-[#F1F5F9] p-3 overflow-y-auto"
-      )}
+      className="w-full flex flex-col gap-3"
     >
       <audio
         ref={audioRef}
@@ -2710,27 +2948,56 @@ export default function HomeworkVideoPlayer({
       />
       <audio ref={preloadAudioRef} preload="auto" className="hidden" />
 
-      {/* KHUNG TỜ GIẤY GIẢI ĐỀ IPAD (16:9 trên Desktop, dọc trên Mobile) */}
+      {/* KHUNG VIDEO BÀI GIẢNG STUDIO 16:9 (frameRef: duy nhất phần này được phóng to khi Toàn màn hình) */}
       <div
+        ref={frameRef}
         onClick={togglePlay}
         className={cn(
-          "relative flex flex-col bg-white border border-slate-200/90 rounded-xl overflow-hidden cursor-pointer",
-          isFullscreen ? "flex-1 min-h-[360px]" : "lg:aspect-video"
+          "relative flex flex-col bg-white overflow-hidden cursor-pointer",
+          isFullscreen
+            ? "w-full h-full"
+            : "border border-slate-200/90 rounded-xl lg:aspect-video"
         )}
       >
-        <AnimatePresence mode="popLayout" initial={false}>
-          <motion.div
-            key={seg?.id || "empty"}
-            initial={{ opacity: 0, y: 28 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -28 }}
-            transition={{ duration: 0.45, ease: PAPER_SCROLL_EASE }}
-            className="flex-1 min-h-0 flex flex-col"
-          >
-            {renderCurrentScene()}
-          </motion.div>
-        </AnimatePresence>
+        <TctBrandBanner
+          items={bannerItems}
+          activeId={lesson?.questionId}
+          onSelect={selectLessonFromBanner}
+        />
 
+        <div
+          className={cn(
+            "relative flex-1 flex flex-col overflow-hidden",
+            isFullscreen ? "min-h-0" : "min-h-[480px] lg:min-h-0"
+          )}
+        >
+          <AnimatePresence mode="popLayout" initial={false}>
+            <motion.div
+              key={seg?.id || "empty"}
+              initial={{ opacity: 0, y: 28 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -28 }}
+              transition={{ duration: 0.45, ease: PAPER_SCROLL_EASE }}
+              className="flex-1 min-h-0 flex flex-col"
+            >
+              {renderCurrentScene()}
+            </motion.div>
+          </AnimatePresence>
+        </div>
+
+        {/* PHỤ ĐỀ (ẨN MẶC ĐỊNH — BẬT KHI HỌC SINH BẤM NÚT CC) */}
+        {subsOn && currentStep?.speech && (
+          <div
+            className={cn(
+              "pointer-events-none absolute left-1/2 -translate-x-1/2 z-20 max-w-[86%] rounded-md bg-slate-900/85 px-3 py-1.5 text-center text-white leading-snug",
+              isFullscreen ? "bottom-24 text-[15px]" : "bottom-2 text-xs sm:text-[13px]"
+            )}
+          >
+            {cleanSpeechForDisplay(currentStep.speech)}
+          </div>
+        )}
+
+        {/* NÚT PLAY TRÒN LỚN (ẩn khi đang bật "Hiện toàn bộ lời giải") */}
         {!playing && !showAllSolution && (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
             <button
@@ -2746,54 +3013,78 @@ export default function HomeworkVideoPlayer({
             </button>
           </div>
         )}
+
+        {/* THANH ĐIỀU KHIỂN TỐI GIẢN KHI TOÀN MÀN HÌNH */}
+        {isFullscreen && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute inset-x-0 bottom-0 z-30 bg-slate-900/80 px-4 pt-2.5 pb-2.5 space-y-1 text-white cursor-default"
+          >
+            {renderSeekBar(true)}
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={togglePlay}
+                aria-label={playing ? "Tạm dừng" : "Phát"}
+                className="w-8 h-8 inline-flex items-center justify-center rounded-md hover:bg-white/15 transition cursor-pointer"
+              >
+                {playing ? (
+                  <Pause className="w-4 h-4 fill-white" />
+                ) : (
+                  <Play className="w-4 h-4 fill-white ml-0.5" />
+                )}
+              </button>
+              <span className="text-xs font-semibold tabular-nums">
+                {formatTime(globalMs) + " / " + formatTime(totalMs)}
+              </span>
+
+              <div className="flex-1" />
+
+              <div
+                className="inline-flex rounded-md border border-white/25 overflow-hidden"
+                role="group"
+                aria-label="Tốc độ phát"
+              >
+                {SPEEDS.map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => setRate(s)}
+                    aria-pressed={rate === s}
+                    className={cn(
+                      "px-2 h-7 text-[11px] font-semibold transition cursor-pointer",
+                      rate === s ? "bg-white text-slate-900" : "text-white hover:bg-white/15"
+                    )}
+                  >
+                    {formatSpeed(s)}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setVoiceOn((v) => !v)}
+                aria-label={voiceOn ? "Tắt âm thanh" : "Bật âm thanh"}
+                className="w-8 h-8 inline-flex items-center justify-center rounded-md hover:bg-white/15 transition cursor-pointer"
+              >
+                {voiceOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                aria-label="Thoát toàn màn hình"
+                className="w-8 h-8 inline-flex items-center justify-center rounded-md hover:bg-white/15 transition cursor-pointer"
+              >
+                <Minimize2 className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* THANH ĐIỀU KHIỂN CHUẨN VIDEO & DANH SÁCH CÂU */}
+      {/* THANH ĐIỀU KHIỂN CHUẨN VIDEO & DANH SÁCH CÂU (nằm ngoài khung video) */}
       <div className="bg-white border border-slate-200/90 rounded-xl p-3 space-y-3">
-        {/* Thanh tua tổng hợp có vạch chia phân đoạn từng câu */}
-        <div
-          ref={barRef}
-          role="slider"
-          tabIndex={0}
-          aria-label="Thanh tua bài giảng"
-          aria-valuemin={0}
-          aria-valuemax={Math.round(totalMs / 1000)}
-          aria-valuenow={Math.round(globalMs / 1000)}
-          aria-valuetext={formatTime(globalMs) + " / " + formatTime(totalMs)}
-          onKeyDown={onBarKeyDown}
-          onMouseMove={onBarMouseMove}
-          onMouseLeave={() => setHover(null)}
-          onPointerDown={onBarPointerDown}
-          onPointerMove={onBarPointerMove}
-          onPointerUp={onBarPointerUp}
-          className="group relative h-5 flex items-center cursor-pointer touch-none outline-none"
-        >
-          <div className="relative w-full h-1.5 group-hover:h-2.5 transition-all rounded-full bg-slate-200 overflow-hidden">
-            <div
-              className="absolute inset-y-0 left-0 bg-[#1D4ED8]"
-              style={{ width: progressPct + "%" }}
-            />
-            {chapterMarkers.map((pct, i) => (
-              <span
-                key={i}
-                className="absolute inset-y-0 w-[2px] -translate-x-1/2 bg-white"
-                style={{ left: pct + "%" }}
-              />
-            ))}
-          </div>
-          <span
-            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full bg-[#1D4ED8] border-2 border-white opacity-0 group-hover:opacity-100 transition-opacity"
-            style={{ left: progressPct + "%" }}
-          />
-          {hover && hoverSeg && (
-            <div
-              className="pointer-events-none absolute bottom-full mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md bg-slate-900 text-white text-[11px] font-medium px-2 py-1 z-30"
-              style={{ left: clamp(hover.pct * 100, 8, 92) + "%" }}
-            >
-              {formatTime(hover.ms) + " • " + hoverSeg.title}
-            </div>
-          )}
-        </div>
+        {renderSeekBar(false)}
 
         {/* Hàng nút điều khiển */}
         <div className="flex flex-wrap items-center gap-2">
@@ -2865,15 +3156,8 @@ export default function HomeworkVideoPlayer({
           >
             <Subtitles className="w-4 h-4" />
           </IconButton>
-          <IconButton
-            label={isFullscreen ? "Thoát toàn màn hình" : "Toàn màn hình"}
-            onClick={toggleFullscreen}
-          >
-            {isFullscreen ? (
-              <Minimize2 className="w-4 h-4" />
-            ) : (
-              <Maximize2 className="w-4 h-4" />
-            )}
+          <IconButton label="Toàn màn hình" onClick={toggleFullscreen}>
+            <Maximize2 className="w-4 h-4" />
           </IconButton>
         </div>
 
@@ -2916,7 +3200,7 @@ export default function HomeworkVideoPlayer({
                 </span>
               )}
               <span className="hidden sm:inline text-[10.5px] text-slate-400">
-                Bấm từng dòng trên giấy để nghe lại • Space: Phát/Dừng • Mũi tên: ±5s
+                Bấm từng dòng lời giải để nghe lại • Space: Phát/Dừng • Mũi tên: ±5s
               </span>
             </div>
 
