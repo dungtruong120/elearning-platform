@@ -21,13 +21,11 @@ import {
   Maximize2,
   Minimize2,
   Subtitles,
-  Check,
-  PenTool
+  Check
 } from "lucide-react";
 import type {
   AiDiagramElement,
   AiLessonStep,
-  AiPenAction,
   AiQuestionLesson,
   VirtualTimelineSegment
 } from "@/types/ai-lesson";
@@ -57,8 +55,6 @@ export interface HomeworkVideoPlayerProps {
 /* Hằng số & tiện ích                                                  */
 /* ------------------------------------------------------------------ */
 
-const INTRO_MS = 3500;
-const OUTRO_MS = 3000;
 const SPEEDS = [1, 1.25, 1.5, 2];
 const PEN_RED = "#DC2626";
 const INK = "#1E293B";
@@ -82,7 +78,7 @@ function formatSpeed(s: number): string {
   return s === 1 ? "1.0x" : s + "x";
 }
 
-/** Bỏ thẻ nhấn SSML `[[...]]` và `|` khi hiển thị phụ đề hoặc đọc bằng Web Speech API. */
+/** Làm sạch ký hiệu nhấn cũ `[[...]]` hoặc `|` (nếu có từ bài giảng cũ) khi hiển thị phụ đề. */
 function cleanSpeechForDisplay(raw?: string): string {
   if (!raw) return "";
   return String(raw)
@@ -169,7 +165,7 @@ function isProseWord(word: string): boolean {
   if (!clean) return false;
   if (VIETNAMESE_PROSE_WORD_RE.test(clean)) return true;
   if (clean.length < 2) return false;
-  if (/^[A-Z]{2,5}$/.test(clean)) return false; // Nhãn hình học/hệ trục: AB, ABC, SA, CT...
+  if (/^[A-Z]{2,5}$/.test(clean)) return false;
   if (MATH_WORD_WHITELIST.has(clean.toLowerCase())) return false;
   return /^[a-zA-Z]{2,}$/.test(clean);
 }
@@ -191,7 +187,6 @@ function wrapBareLatexSegment(segment: string): string {
   const trimmed = segment.trim();
   if (!trimmed) return segment;
 
-  // Nếu dòng có cấu trúc "Lời dẫn tiếng Việt: <biểu thức chứa LaTeX>"
   const colonIdx = segment.indexOf(":");
   if (colonIdx > 0) {
     const left = segment.slice(0, colonIdx + 1);
@@ -206,14 +201,12 @@ function wrapBareLatexSegment(segment: string): string {
     }
   }
 
-  // Nếu toàn bộ đoạn không có từ văn xuôi (bỏ qua \text{...}), bọc trọn trong $...$
   if (!hasProseOutsideLatex(trimmed)) {
     const lead = segment.slice(0, segment.indexOf(trimmed));
     const tail = segment.slice(segment.indexOf(trimmed) + trimmed.length);
     return `${lead}$${trimmed}$${tail}`;
   }
 
-  // Đoạn pha trộn chữ tiếng Việt + lệnh LaTeX: gom các cụm toán học liên tiếp kèm ngoặc cân bằng
   const tokens: string[] = [];
   let i = 0;
   while (i < segment.length) {
@@ -243,8 +236,10 @@ function wrapBareLatexSegment(segment: string): string {
     if (!t) return false;
     if (LATEX_SIGNAL_RE.test(t)) return true;
     if (isProseWord(t)) return false;
-    return /^[a-zA-Z0-9_()[\]{}+\-*/=<>.,;:|'^!]+$/.test(t) &&
-      (/[=+\-*/<>^_\\0-9()]/.test(t) || t.length === 1 || /^[A-Z]{2,5}$/.test(t));
+    return (
+      /^[a-zA-Z0-9_()[\]{}+\-*/=<>.,;:|'^!]+$/.test(t) &&
+      (/[=+\-*/<>^_\\0-9()]/.test(t) || t.length === 1 || /^[A-Z]{2,5}$/.test(t))
+    );
   };
 
   let out = "";
@@ -296,17 +291,15 @@ function wrapBareLatexSegment(segment: string): string {
 /**
  * Chuẩn hóa `boardLatex` trước khi đưa vào KaTeX:
  * - Đổi `\[...\]` -> `$$...$$`, `\(...\)` -> `$...$`
- * - Tự động bọc `$...$` cho các dòng hoặc cụm có lệnh LaTeX thô (`\frac`, `\lim`, `\implies`, `\sqrt`, `^{`, `_{`...)
- *   nhưng chưa có dấu `$` bao quanh.
+ * - Tự động bọc `$...$` cho các dòng hoặc cụm có lệnh LaTeX thô chưa có dấu `$` bao quanh.
  */
 function ensureMathWrapped(rawText: string): string {
   if (!rawText) return "";
 
-  let normalized = String(rawText)
+  const normalized = String(rawText)
     .replace(/\\\[([\s\S]*?)\\\]/g, (_, expr) => `$$${expr}$$`)
     .replace(/\\\(([\s\S]*?)\\\)/g, (_, expr) => `$${expr}$`);
 
-  // Bảo vệ các block đã bọc đúng ($$...$$, $...$, \begin{...}...\end{...}, [img:...])
   const existingMathRe =
     /\[img:\$?([^\]$]+)\$?\]|\$\$[\s\S]+?\$\$|\$[^$\n]+?\$|\\begin\{(cases|aligned|array|matrix|pmatrix|bmatrix)\}[\s\S]+?\\end\{\2\}/g;
 
@@ -468,7 +461,7 @@ const pt = (
   cx: number,
   cy: number,
   o: Partial<AiDiagramElement> = {}
-): AiDiagramElement => ({ id, kind: "point", cx, cy, r: 3, ...o });
+): AiDiagramElement => ({ id, kind: "point", cx, cy, r: 3.5, ...o });
 
 const arrowHead = (id: string, d: string): AiDiagramElement => ({
   id,
@@ -518,7 +511,7 @@ export const DEMO_AI_LESSONS: AiQuestionLesson[] = [
       { key: "D", textHtml: String.raw`$-6$` }
     ],
     correctAnswer: "C",
-    totalDurationMs: 36000,
+    totalDurationMs: 34000,
     diagram: {
       type: "svg_vector",
       viewBox: DEFAULT_VIEWBOX,
@@ -539,7 +532,7 @@ export const DEMO_AI_LESSONS: AiQuestionLesson[] = [
           drawAtStep: 1
         },
         pt("pt-max", gx(0), gy(2), { drawAtStep: 3 }),
-        tx("lbl-max", 118, 92, "(0; 2)", { drawAtStep: 3 }),
+        tx("lbl-max", 118, 92, "CĐ(0; 2)", { drawAtStep: 3 }),
         tx("lbl-ymax", 94, 100, "2", { drawAtStep: 3 }),
         ln("guide-min-x", gx(2), gy(-2), gx(2), 140, {
           dashed: true,
@@ -554,9 +547,9 @@ export const DEMO_AI_LESSONS: AiQuestionLesson[] = [
           drawAtStep: 4
         }),
         tx("lbl-xmin", gx(2) - 3, 153, "2", { drawAtStep: 4 }),
-        tx("lbl-ymin", 86, gy(-2) + 4, "\u22122", { drawAtStep: 4 }),
+        tx("lbl-ymin", 84, gy(-2) + 4, "\u22122", { drawAtStep: 4 }),
         pt("pt-min", gx(2), gy(-2), { drawAtStep: 4 }),
-        tx("lbl-min", gx(2) + 8, gy(-2) + 14, "(2; \u22122)", { drawAtStep: 4 })
+        tx("lbl-min", gx(2) + 8, gy(-2) + 14, "CT(2; \u22122)", { drawAtStep: 4 })
       ]
     },
     steps: [
@@ -568,7 +561,7 @@ export const DEMO_AI_LESSONS: AiQuestionLesson[] = [
         boardLatex: String.raw`Đề hỏi giá trị cực tiểu, tức là tìm tung độ $y_{CT}$, không phải hoành độ điểm cực tiểu $x_{CT}$.
 Hướng giải: tính $y'$, tìm nghiệm, lập bảng biến thiên rồi thay $x_{CT}$ vào hàm số.`,
         speech:
-          "Thầy chào các em. Quan sát đề bài, từ khóa cực kỳ quan trọng là [[giá trị cực tiểu]] | Đề hỏi giá trị cực tiểu nghĩa là tìm [[tung độ y cực tiểu]], nhiều bạn rất hay nhầm sang điểm cực tiểu x bằng hai.",
+          "Thầy chào các em. Quan sát đề bài, từ khóa cực kỳ quan trọng là giá trị cực tiểu. Đề hỏi giá trị cực tiểu nghĩa là tìm tung độ i cực tiểu, nhiều bạn rất hay nhầm sang điểm cực tiểu ích bằng hai.",
         diagramNote: String.raw`Cần tìm tung độ $y_{CT}$ của điểm thấp nhất cục bộ trên đồ thị.`,
         penAction: {
           type: "circle",
@@ -585,41 +578,40 @@ Hướng giải: tính $y'$, tìm nghiệm, lập bảng biến thiên rồi tha
         boardLatex: String.raw`Tại điểm cực trị của hàm đa thức, đạo hàm bằng $0$:
 $$y' = 3x^2 - 6x = 3x(x-2) = 0 \Leftrightarrow x = 0 \text{ hoặc } x = 2$$`,
         speech:
-          "Ta tính đạo hàm y phẩy bằng ba x bình phương trừ sáu x. Cho đạo hàm bằng không, ta giải được hai nghiệm là [[x bằng không]] và [[x bằng hai]].",
+          "Ta tính đạo hàm i phẩy bằng ba ích bình phương trừ sáu ích. Cho đạo hàm bằng không, ta giải được hai nghiệm là ích bằng không và ích bằng hai.",
         diagramNote: String.raw`Đồ thị hàm bậc ba có tiếp tuyến nằm ngang tại $x = 0$ và $x = 2$.`,
         penAction: { type: "underline", color: PEN_RED }
       },
       {
         stepIndex: 2,
         startMs: 13000,
-        endMs: 21000,
+        endMs: 20000,
         boardTitle: "Bước 2: Tại sao xét được dấu ngay?",
         boardLatex: String.raw`Vì $y'=3x^2-6x$ là tam thức bậc hai có hệ số $a=3>0$, theo quy tắc "trong trái, ngoài cùng":
 $y'<0$ trên khoảng $(0;2)$ và $y'>0$ ngoài khoảng đó.`,
         speech:
-          "Tại sao ta biết ngay dấu của y phẩy? | Vì y phẩy là tam thức bậc hai có hệ số a bằng ba dương, nên theo quy tắc [[trong trái, ngoài cùng]], y phẩy âm trong khoảng không hai và dương ở ngoài khoảng đó."
+          "Tại sao ta biết ngay dấu của i phẩy? Vì i phẩy là tam thức bậc hai có hệ số a bằng ba dương, nên theo quy tắc trong trái, ngoài cùng, i phẩy âm trong khoảng không hai và dương ở ngoài khoảng đó."
       },
       {
         stepIndex: 3,
-        startMs: 21000,
-        endMs: 28000,
+        startMs: 20000,
+        endMs: 27000,
         boardTitle: "Bước 3: Bảng biến thiên thu gọn",
         boardLatex: String.raw`$$\begin{array}{c|ccccccc} x & -\infty & & 0 & & 2 & & +\infty \\ \hline y' & & + & 0 & - & 0 & + & \\ \hline y & & \nearrow & 2 & \searrow & -2 & \nearrow & \end{array}$$`,
         speech:
-          "Lập bảng biến thiên ta thấy ngay tại x bằng không hàm số đạt [[cực đại bằng hai]] | còn tại x bằng hai đạo hàm đổi dấu từ âm sang dương nên đạt [[cực tiểu]].",
+          "Lập bảng biến thiên ta thấy ngay tại ích bằng không hàm số đạt cực đại bằng hai, còn tại ích bằng hai đạo hàm đổi dấu từ âm sang dương nên đạt cực tiểu.",
         diagramNote: String.raw`Điểm cực đại của đồ thị nằm tại tọa độ $(0; 2)$.`,
-        highlightDiagramIds: ["pt-max", "lbl-max", "lbl-ymax"],
-        penAction: { type: "box", color: PEN_RED }
+        highlightDiagramIds: ["pt-max", "lbl-max", "lbl-ymax"]
       },
       {
         stepIndex: 4,
-        startMs: 28000,
-        endMs: 36000,
+        startMs: 27000,
+        endMs: 34000,
         boardTitle: "Bước 4: Tính tung độ và chốt đáp án",
         boardLatex: String.raw`Thay $x_{CT}=2$ vào hàm số ban đầu:
 $$y_{CT} = y(2) = 2^3 - 3\cdot 2^2 + 2 = -2 \quad \Rightarrow \quad \text{Chọn C}$$`,
         speech:
-          "Thay x bằng hai vào hàm số ban đầu, ta được tám trừ mười hai cộng hai bằng [[âm hai]] | Vậy giá trị cực tiểu bằng âm hai, các em chọn [[đáp án C]].",
+          "Thay ích bằng hai vào hàm số ban đầu, ta được tám trừ mười hai cộng hai bằng âm hai. Vậy giá trị cực tiểu bằng âm hai, các em chọn đáp án C.",
         diagramNote: String.raw`Gióng từ điểm cực tiểu $(2; -2)$ sang trục $Oy$ được $y_{CT} = -2$.`,
         highlightDiagramIds: [
           "pt-min",
@@ -646,7 +638,7 @@ $$y_{CT} = y(2) = 2^3 - 3\cdot 2^2 + 2 = -2 \quad \Rightarrow \quad \text{Chọn
       { key: "D", textHtml: String.raw`$\dfrac{2a^3\sqrt{3}}{3}$` }
     ],
     correctAnswer: "A",
-    totalDurationMs: 34000,
+    totalDurationMs: 32000,
     diagram: {
       type: "svg_vector",
       viewBox: DEFAULT_VIEWBOX,
@@ -692,7 +684,7 @@ $$y_{CT} = y(2) = 2^3 - 3\cdot 2^2 + 2 = -2 \quad \Rightarrow \quad \text{Chọn
           strokeWidth: 1.1,
           drawAtStep: 1
         },
-        tx("lbl-len-sa", 36, 138, "2a", { drawAtStep: 1, fill: "#475569" })
+        tx("lbl-len-sa", 32, 138, "h = 2a", { drawAtStep: 1, fill: "#475569" })
       ]
     },
     steps: [
@@ -704,7 +696,7 @@ $$y_{CT} = y(2) = 2^3 - 3\cdot 2^2 + 2 = -2 \quad \Rightarrow \quad \text{Chọn
         boardLatex: String.raw`Đề yêu cầu tính thể tích khối chóp $S.ABC$, ta cần xác định 2 yếu tố: chiều cao $h$ và diện tích đáy $S_{ABC}$.
 Lưu ý bẫy hay gặp: quên hệ số $\dfrac{1}{3}$ của khối chóp.`,
         speech:
-          "Các em quan sát đề câu hai. Để tính [[thể tích khối chóp]], ta cần tìm chiều cao và diện tích đáy | Lưu ý rất nhiều bạn hay quên [[hệ số một phần ba]] ở đầu công thức.",
+          "Các em quan sát đề câu hai. Để tính thể tích khối chóp, ta cần tìm chiều cao và diện tích đáy. Lưu ý rất nhiều bạn hay quên hệ số một phần ba ở đầu công thức.",
         penAction: {
           type: "circle",
           target: "prompt",
@@ -720,7 +712,7 @@ Lưu ý bẫy hay gặp: quên hệ số $\dfrac{1}{3}$ của khối chóp.`,
         boardLatex: String.raw`Vì $SA \perp (ABC)$ nên $SA$ vuông góc với mặt phẳng đáy, suy ra $SA$ chính là chiều cao:
 $$h = SA = 2a$$`,
         speech:
-          "Tại sao S A là chiều cao của khối chóp? | Vì giả thiết cho [[S A vuông góc với mặt phẳng đáy]], nên độ dài đường cao h chính bằng [[hai a]].",
+          "Tại sao S A là chiều cao của khối chóp? Vì giả thiết cho S A vuông góc với mặt phẳng đáy, nên độ dài đường cao h chính bằng hai a.",
         diagramNote: String.raw`Cạnh $SA$ vuông góc với mặt đáy $(ABC)$ nên $h = SA = 2a$.`,
         highlightDiagramIds: ["sa", "right-a", "lbl-len-sa"],
         penAction: { type: "underline", color: PEN_RED }
@@ -728,24 +720,23 @@ $$h = SA = 2a$$`,
       {
         stepIndex: 2,
         startMs: 14000,
-        endMs: 24000,
+        endMs: 23000,
         boardTitle: "Bước 2: Tính diện tích đáy ABC",
         boardLatex: String.raw`Đáy $ABC$ vuông tại $B$ nên hai cạnh góc vuông là $AB$ và $BC$:
 $$S_{ABC}=\dfrac{1}{2}\cdot AB\cdot BC=\dfrac{1}{2}\cdot a\cdot a\sqrt{3}=\dfrac{a^2\sqrt{3}}{2}$$`,
         speech:
-          "Tam giác A B C [[vuông tại B]] nên hai cạnh góc vuông là A B và B C. Diện tích đáy bằng một phần hai tích hai cạnh góc vuông, kết quả là [[a bình phương căn ba chia hai]].",
+          "Tam giác A B C vuông tại B nên hai cạnh góc vuông là A B và B C. Diện tích đáy bằng một phần hai tích hai cạnh góc vuông, kết quả là a bình phương căn ba phần hai.",
         diagramNote: String.raw`Đáy $ABC$ vuông tại $B$ với hai cạnh góc vuông $AB = a$, $BC = a\sqrt{3}$.`,
-        highlightDiagramIds: ["base-fill", "ab", "bc", "right-b", "lbl-len-a", "lbl-len-a3"],
-        penAction: { type: "box", color: PEN_RED }
+        highlightDiagramIds: ["base-fill", "ab", "bc", "right-b", "lbl-len-a", "lbl-len-a3"]
       },
       {
         stepIndex: 3,
-        startMs: 24000,
-        endMs: 34000,
+        startMs: 23000,
+        endMs: 32000,
         boardTitle: "Bước 3: Thay số và chốt đáp án",
         boardLatex: String.raw`$$V_{S.ABC}=\dfrac{1}{3}\cdot S_{ABC}\cdot SA=\dfrac{1}{3}\cdot\dfrac{a^2\sqrt{3}}{2}\cdot 2a=\dfrac{a^3\sqrt{3}}{3} \quad \Rightarrow \quad \text{Chọn A}$$`,
         speech:
-          "Thay vào công thức một phần ba diện tích đáy nhân chiều cao, số hai ở tử rút gọn với số hai ở mẫu, còn lại [[a mũ ba căn ba chia ba]] | Ta chọn [[đáp án A]].",
+          "Thay vào công thức một phần ba diện tích đáy nhân chiều cao, số hai ở tử rút gọn với số hai ở mẫu, còn lại a mũ ba căn ba phần ba. Ta chọn đáp án A.",
         highlightDiagramIds: ["sa", "base-fill"],
         penAction: { type: "box", color: PEN_RED }
       }
@@ -764,7 +755,7 @@ $$S_{ABC}=\dfrac{1}{2}\cdot AB\cdot BC=\dfrac{1}{2}\cdot a\cdot a\sqrt{3}=\dfrac
       { key: "D", textHtml: String.raw`$\dfrac{2}{5}$` }
     ],
     correctAnswer: "B",
-    totalDurationMs: 28000,
+    totalDurationMs: 27000,
     diagram: {
       type: "svg_vector",
       viewBox: DEFAULT_VIEWBOX,
@@ -799,12 +790,12 @@ $$S_{ABC}=\dfrac{1}{2}\cdot AB\cdot BC=\dfrac{1}{2}\cdot a\cdot a\sqrt{3}=\dfrac
       {
         stepIndex: 0,
         startMs: 0,
-        endMs: 7000,
+        endMs: 6500,
         boardTitle: "Bước 0: Phân tích đề bài",
         boardLatex: String.raw`Cụm từ "biết viên bi thứ nhất màu đỏ" báo hiệu đây là bài toán xác suất có điều kiện $P(B \mid A)$.
 Gọi $A$: bi thứ nhất đỏ; $B$: bi thứ hai xanh.`,
         speech:
-          "Các em chú ý cụm từ [[biết viên bi thứ nhất màu đỏ]] | Khi đề cho trước một biến cố đã xảy ra, đây là bài toán [[xác suất có điều kiện]] P của B với điều kiện A.",
+          "Các em chú ý cụm từ biết viên bi thứ nhất màu đỏ. Khi đề cho trước một biến cố đã xảy ra, đây là bài toán xác suất có điều kiện P của B với điều kiện A.",
         penAction: {
           type: "circle",
           target: "prompt",
@@ -814,89 +805,69 @@ Gọi $A$: bi thứ nhất đỏ; $B$: bi thứ hai xanh.`,
       },
       {
         stepIndex: 1,
-        startMs: 7000,
-        endMs: 14500,
+        startMs: 6500,
+        endMs: 14000,
         boardTitle: "Bước 1: Không gian mẫu thu hẹp sau lần 1",
         boardLatex: String.raw`Vì bi thứ nhất màu đỏ đã được lấy ra và không hoàn lại, trong hộp chỉ còn:
 $$6 \text{ bi xanh} + 3 \text{ bi đỏ} = 9 \text{ bi}$$`,
         speech:
-          "Tại sao ta chỉ xét chín viên bi ở lần hai? | Vì viên bi đầu tiên màu đỏ đã lấy ra và [[không trả lại hộp]], nên hộp chỉ còn sáu bi xanh và ba bi đỏ, tổng cộng [[chín viên]].",
+          "Tại sao ta chỉ xét chín viên bi ở lần hai? Vì viên bi đầu tiên màu đỏ đã lấy ra và không trả lại hộp, nên hộp chỉ còn sáu bi xanh và ba bi đỏ, tổng cộng chín viên.",
         diagramNote: String.raw`Chỉ xét nhánh dưới sau khi lần 1 đã ra bi Đỏ (còn $9$ bi).`,
         highlightDiagramIds: ["br-d1", "node-d1", "txt-d1", "lbl-d1", "br-d1-d2", "lbl-d1-d2"],
         penAction: { type: "underline", color: PEN_RED }
       },
       {
         stepIndex: 2,
-        startMs: 14500,
-        endMs: 22000,
+        startMs: 14000,
+        endMs: 21500,
         boardTitle: "Bước 2: Tính xác suất nhánh thuận lợi",
         boardLatex: String.raw`Trong $9$ bi còn lại có $6$ bi xanh thuận lợi cho biến cố $B$:
 $$P(B \mid A) = \dfrac{6}{9} = \dfrac{2}{3}$$`,
         speech:
-          "Quan sát sơ đồ cây bên phải, trên nhánh bi thứ nhất đỏ, xác suất để lần hai ra bi xanh là [[sáu phần chín]], rút gọn bằng [[hai phần ba]].",
+          "Quan sát sơ đồ cây bên phải, trên nhánh bi thứ nhất đỏ, xác suất để lần hai ra bi xanh là sáu phần chín, rút gọn bằng hai phần ba.",
         diagramNote: String.raw`Nhánh Đỏ $\to$ Xanh có xác suất $\dfrac{6}{9} = \dfrac{2}{3}$.`,
-        highlightDiagramIds: ["br-d1-x2", "lbl-d1-x2", "node-x2", "txt-x2"],
-        penAction: { type: "box", color: PEN_RED }
+        highlightDiagramIds: ["br-d1-x2", "lbl-d1-x2", "node-x2", "txt-x2"]
       },
       {
         stepIndex: 3,
-        startMs: 22000,
-        endMs: 28000,
+        startMs: 21500,
+        endMs: 27000,
         boardTitle: "Bước 3: Chốt đáp án",
         boardLatex: String.raw`Vậy xác suất cần tìm là $P(B \mid A) = \dfrac{2}{3} \quad \Rightarrow \quad \text{Chọn B}$`,
-        speech: "Vậy xác suất cần tìm là [[hai phần ba]]. Các em chọn [[đáp án B]].",
+        speech: "Vậy xác suất cần tìm là hai phần ba. Các em chọn đáp án B.",
         highlightDiagramIds: ["br-d1-x2", "lbl-d1-x2", "node-x2", "txt-x2"],
-        penAction: { type: "underline", color: PEN_RED }
+        penAction: { type: "box", color: PEN_RED }
       }
     ] as AiLessonStepWithNote[]
   }
 ];
 
 /* ------------------------------------------------------------------ */
-/* Virtual Timeline (Intro -> Câu 1 -> Câu 2 -> ... -> Outro)          */
+/* Virtual Timeline trực tiếp từ 00:00 (Câu 1 -> Câu 2 -> ... không Intro/Outro) */
 /* ------------------------------------------------------------------ */
 
 function chapterTitle(lesson: AiQuestionLesson): string {
   return lesson.questionLabel + (lesson.topicTag ? ": " + lesson.topicTag : "");
 }
 
-function buildTimeline(
-  lessons: AiQuestionLesson[],
-  examTitle: string
-): VirtualTimelineSegment[] {
+function buildTimeline(lessons: AiQuestionLesson[]): VirtualTimelineSegment[] {
   const segs: VirtualTimelineSegment[] = [];
   let cursor = 0;
 
-  const push = (
-    kind: VirtualTimelineSegment["kind"],
-    id: string,
-    title: string,
-    durationMs: number,
-    questionLesson?: AiQuestionLesson
-  ) => {
+  lessons.forEach((lesson) => {
+    const durationMs = Math.max(3000, lesson.totalDurationMs);
     segs.push({
-      id,
-      kind,
+      id: "question-" + lesson.questionId,
+      kind: "question",
       globalStartMs: cursor,
       globalEndMs: cursor + durationMs,
       durationMs,
-      questionLesson,
-      title
+      questionLesson: lesson,
+      title: chapterTitle(lesson)
     });
     cursor += durationMs;
-  };
-
-  push("intro", "intro", examTitle, INTRO_MS);
-  lessons.forEach((lesson) => {
-    push(
-      "question",
-      "question-" + lesson.questionId,
-      chapterTitle(lesson),
-      Math.max(3000, lesson.totalDurationMs),
-      lesson
-    );
   });
-  push("outro", "outro", "Tổng kết", OUTRO_MS);
+
   return segs;
 }
 
@@ -907,161 +878,90 @@ function findSegmentIndex(tl: VirtualTimelineSegment[], ms: number): number {
   return Math.max(0, tl.length - 1);
 }
 
-function segmentLabel(seg: VirtualTimelineSegment): string {
-  if (seg.kind === "intro") return "Mở đầu";
-  if (seg.kind === "outro") return "Tổng kết";
-  return seg.title;
-}
-
-function getStepState(lesson: AiQuestionLesson, localMs: number) {
-  let idx = -1;
+function getStepIndex(lesson: AiQuestionLesson, localMs: number): number {
+  if (!lesson.steps.length) return -1;
+  let idx = 0;
   for (let i = 0; i < lesson.steps.length; i++) {
     if (localMs >= lesson.steps[i].startMs) idx = i;
   }
-  if (idx < 0) return { idx: -1, progress: 0 };
-  const step = lesson.steps[idx];
-  const span = Math.max(1, step.endMs - step.startMs);
-  return { idx, progress: clamp((localMs - step.startMs) / span, 0, 1) };
+  return idx;
 }
 
 /* ------------------------------------------------------------------ */
-/* Vùng 2: Khối lời giải + cây bút stylus (Render KaTeX trước clipPath)*/
+/* Vùng 2: Khối lời giải lộ từng bước sạch sẽ (Framer Motion)          */
 /* ------------------------------------------------------------------ */
-
-function PenOverlay({ action, progress }: { action: AiPenAction; progress: number }) {
-  const color = action.color || PEN_RED;
-  const p = clamp((progress - 0.75) / 0.25, 0, 1);
-  if (action.type === "none" || p <= 0) return null;
-
-  return (
-    <svg
-      aria-hidden
-      className="pointer-events-none absolute -inset-1 w-[calc(100%+8px)] h-[calc(100%+8px)] overflow-visible"
-      viewBox="0 0 100 100"
-      preserveAspectRatio="none"
-      style={{ clipPath: "inset(-20% " + (100 - p * 100) + "% -20% 0)" }}
-    >
-      {action.type === "underline" && (
-        <line
-          x1="2"
-          y1="98"
-          x2="98"
-          y2="98"
-          stroke={color}
-          strokeWidth={2}
-          strokeLinecap="round"
-          vectorEffect="non-scaling-stroke"
-        />
-      )}
-      {action.type === "box" && (
-        <rect
-          x="1"
-          y="1"
-          width="98"
-          height="98"
-          rx="3"
-          fill="none"
-          stroke={color}
-          strokeWidth={1.8}
-          vectorEffect="non-scaling-stroke"
-        />
-      )}
-      {action.type === "circle" && (
-        <ellipse
-          cx="50"
-          cy="50"
-          rx="49"
-          ry="49"
-          fill="none"
-          stroke={color}
-          strokeWidth={1.8}
-          vectorEffect="non-scaling-stroke"
-        />
-      )}
-    </svg>
-  );
-}
 
 function StepBlock({
   step,
   isCurrent,
-  progress,
+  isFinalStep,
   mediaMap
 }: {
   step: AiLessonStepWithNote;
   isCurrent: boolean;
-  progress: number;
+  isFinalStep: boolean;
   mediaMap?: Record<string, string>;
 }) {
-  // Tách dòng an toàn (không bao giờ cắt ngang block $$...$$ hay \begin{...}...\end{...})
   const lines = useMemo(() => splitBoardLatexLines(step.boardLatex || ""), [step.boardLatex]);
   const head = lines.slice(0, -1);
   const last = lines[lines.length - 1] ?? "";
-  const revealPct = isCurrent ? clamp(progress, 0, 1) * 100 : 100;
   const rawPen = step.penAction;
   const isPromptPen =
     rawPen &&
     (rawPen.target === "prompt" ||
       (step.stepIndex === 0 && Boolean(rawPen.highlightText)));
-  const pen = rawPen && !isPromptPen && rawPen.type !== "none" ? rawPen : undefined;
-
-  // Render 100% KaTeX HTML hoàn chỉnh TRƯỚC, sau đó mới quét lộ dần bằng clipPath trên DOM
-  const clipStyle: React.CSSProperties =
-    isCurrent && revealPct < 100
-      ? { clipPath: `inset(-8px ${100 - revealPct}% -8px -8px)` }
-      : {};
+  const isConclusionBox =
+    isFinalStep || Boolean(rawPen && !isPromptPen && rawPen.type === "box");
+  const isUnderline =
+    !isConclusionBox && Boolean(rawPen && !isPromptPen && rawPen.type === "underline");
 
   return (
-    <div
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.35, ease: "easeOut" }}
       className={cn(
-        "rounded-lg border-l-[3px] pl-3 pr-3 py-2 transition-colors",
-        isCurrent ? "border-[#1D4ED8] bg-blue-50/40" : "border-slate-200 bg-transparent"
+        "rounded-lg border-l-[3px] pl-3 pr-3 py-2 transition-colors duration-300",
+        isCurrent
+          ? "border-[#1D4ED8] bg-blue-50/40"
+          : "border-slate-200 bg-white"
       )}
     >
       {step.boardTitle && (
-        <div className="text-[11px] font-bold tracking-wide text-[#1D4ED8] mb-1">
+        <div
+          className={cn(
+            "text-[11px] font-bold tracking-wide mb-1 transition-colors",
+            isCurrent ? "text-[#1D4ED8]" : "text-slate-600"
+          )}
+        >
           {step.boardTitle}
         </div>
       )}
-      <div className="relative w-fit max-w-full">
-        <div
-          className="text-[13px] sm:text-sm text-slate-800 leading-relaxed [&_.katex-display]:my-1 [&_.katex-display]:text-left [&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden"
-          style={clipStyle}
-        >
-          {head.map((line, i) => (
-            <div key={i} className="mb-1">
-              <MathTextRenderer text={line} mediaMap={mediaMap} />
-            </div>
-          ))}
+      <div className="text-[13px] sm:text-sm text-slate-800 leading-relaxed [&_.katex-display]:my-1 [&_.katex-display]:text-left [&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden">
+        {head.map((line, i) => (
+          <div key={i} className="mb-1">
+            <MathTextRenderer text={line} mediaMap={mediaMap} />
+          </div>
+        ))}
+        {last && (
           <div
-            className={cn("relative w-fit max-w-full", pen && "px-1.5 py-0.5")}
-            title={pen?.highlightText}
+            className={cn(
+              "w-fit max-w-full",
+              isConclusionBox &&
+                "mt-1 rounded-md border-[1.5px] border-[#DC2626] bg-red-50/20 px-2.5 py-1",
+              isUnderline && "pb-0.5 border-b-2 border-[#DC2626]"
+            )}
           >
             <MathTextRenderer text={last} mediaMap={mediaMap} />
-            {pen && <PenOverlay action={pen} progress={isCurrent ? progress : 1} />}
-          </div>
-        </div>
-
-        {isCurrent && progress > 0 && progress < 1 && (
-          <div
-            aria-hidden
-            className="pointer-events-none absolute bottom-0 -translate-x-[3px]"
-            style={{ left: revealPct + "%" }}
-          >
-            <span className="absolute left-0 bottom-0 block w-2 h-2 rounded-full bg-[#1D4ED8] shadow-[0_0_0_4px_rgba(29,78,216,0.18)]" />
-            <PenTool
-              className="absolute left-1 bottom-1 w-4 h-4 text-[#1D4ED8]"
-              strokeWidth={2}
-            />
           </div>
         )}
       </div>
-    </div>
+    </motion.div>
   );
 }
 
 /* ------------------------------------------------------------------ */
-/* Vùng 3: Bảng hình vẽ nền trắng sạch + Thẻ Chỉ Dẫn Hình Học Đồng Bộ  */
+/* Vùng 3: Bảng hình vẽ nền trắng sạch — Ưu tiên SVG vector nét mảnh   */
 /* ------------------------------------------------------------------ */
 
 function DiagramElementView({
@@ -1073,18 +973,27 @@ function DiagramElementView({
   visible: boolean;
   highlighted: boolean;
 }) {
-  const fade = "opacity 0.6s ease, stroke 0.3s ease, stroke-width 0.3s ease, fill 0.3s ease";
+  const fade = "opacity 0.5s ease, stroke 0.25s ease, stroke-width 0.25s ease, fill 0.25s ease";
 
   if (el.kind === "label") {
+    const rawLabel = (el.text || "").trim();
+    const isMathSymbol = /^[A-Za-z]'?$/.test(rawLabel);
     return (
       <text
         x={el.x}
         y={el.y}
-        fontSize={12.5}
-        className="font-serif italic"
-        fontWeight={highlighted ? 700 : 400}
+        fontSize={isMathSymbol ? 13 : 11.5}
+        className={isMathSymbol ? "font-serif italic" : "font-sans"}
+        fontWeight={highlighted ? 700 : isMathSymbol ? 400 : 500}
         fill={highlighted ? PEN_RED : el.fill ?? INK}
-        style={{ opacity: visible ? 1 : 0, transition: fade }}
+        style={{
+          opacity: visible ? 1 : 0,
+          paintOrder: "stroke",
+          stroke: "#FFFFFF",
+          strokeWidth: 3,
+          strokeLinejoin: "round",
+          transition: fade
+        }}
       >
         {el.text}
       </text>
@@ -1092,12 +1001,15 @@ function DiagramElementView({
   }
 
   if (el.kind === "point") {
+    const baseR = el.r ?? 3.5;
     return (
       <circle
         cx={el.cx}
         cy={el.cy}
-        r={el.r ?? 3}
+        r={highlighted ? baseR + 0.6 : baseR}
         fill={highlighted ? PEN_RED : el.fill ?? INK}
+        stroke={highlighted ? "#FFFFFF" : "none"}
+        strokeWidth={highlighted ? 1.2 : 0}
         style={{ opacity: visible ? 1 : 0, transition: fade }}
       />
     );
@@ -1120,14 +1032,14 @@ function DiagramElementView({
   const baseStroke = el.stroke ?? (el.dashed ? "#64748B" : INK);
   const baseWidth = el.strokeWidth ?? (el.dashed ? 1.1 : 1.5);
   const color = highlighted ? PEN_RED : baseStroke;
-  const width = highlighted ? baseWidth + 0.6 : baseWidth;
+  const width = highlighted ? baseWidth + 0.7 : baseWidth;
 
   const drawStyle: React.CSSProperties = el.dashed
     ? { strokeDasharray: el.dashArray ?? "3 3", opacity: visible ? 1 : 0, transition: fade }
     : {
         strokeDasharray: 1,
         strokeDashoffset: visible ? 0 : 1,
-        transition: "stroke-dashoffset 1.1s ease-in-out, stroke 0.3s ease, stroke-width 0.3s ease"
+        transition: "stroke-dashoffset 0.9s ease-in-out, stroke 0.25s ease, stroke-width 0.25s ease"
       };
 
   const common = {
@@ -1163,11 +1075,11 @@ function DiagramBoard({
   mediaMap?: Record<string, string>;
 }) {
   const diagram = lesson.diagram;
-  const hasBaseImage = Boolean(diagram?.baseImageUrl);
   const hasSvgVector = Boolean(
     diagram && diagram.type === "svg_vector" && diagram.elements.length > 0
   );
-  const hasContent = hasBaseImage || hasSvgVector;
+  const hasBaseImage = Boolean(diagram?.baseImageUrl);
+  const hasContent = hasSvgVector || hasBaseImage;
   const effectiveStep = Math.max(stepIdx, 0);
 
   return (
@@ -1181,16 +1093,7 @@ function DiagramBoard({
       <div className="flex-1 min-h-0 flex items-center justify-center">
         {!hasContent || !diagram ? (
           <span className="text-xs text-slate-400">Câu này không có hình vẽ</span>
-        ) : hasBaseImage ? (
-          <div className="w-full h-full flex items-center justify-center p-1">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={diagram.baseImageUrl}
-              alt={"Hình minh họa " + lesson.questionLabel}
-              className="max-w-full max-h-full object-contain rounded-md border border-slate-200/70 bg-white"
-            />
-          </div>
-        ) : (
+        ) : hasSvgVector ? (
           <div
             className="relative w-full max-h-full"
             style={{ aspectRatio: "360 / 280", maxWidth: "100%" }}
@@ -1213,10 +1116,18 @@ function DiagramBoard({
               ))}
             </svg>
           </div>
+        ) : (
+          <div className="w-full h-full flex items-center justify-center p-1">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={diagram.baseImageUrl}
+              alt={"Hình minh họa " + lesson.questionLabel}
+              className="max-w-full max-h-full object-contain rounded-md border border-slate-200/70 bg-white"
+            />
+          </div>
         )}
       </div>
 
-      {/* Thẻ Chỉ Dẫn Hình Học Đồng Bộ (chống vẽ lệch tọa độ trên ảnh đề gốc) */}
       {diagramNote && (
         <motion.div
           key={lesson.questionId + "-note-" + stepIdx}
@@ -1228,113 +1139,6 @@ function DiagramBoard({
           <MathTextRenderer text={diagramNote} mediaMap={mediaMap} />
         </motion.div>
       )}
-    </div>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* Màn hình Intro TCT, Outro & Trang câu hỏi                           */
-/* ------------------------------------------------------------------ */
-
-function IntroCoverTct({
-  examTitle,
-  count
-}: {
-  examTitle: string;
-  count: number;
-}) {
-  return (
-    <div className="flex-1 min-h-0 flex flex-col bg-white">
-      {/* Dải Header nhận diện Trung tâm Tâm Chí Tài (TCT) */}
-      <div className="flex items-center justify-between gap-3 px-4 sm:px-6 pt-4 sm:pt-5">
-        <div className="shrink-0 pr-1.5 pb-1.5">
-          <div
-            className="border-2 border-[#1D4ED8] bg-white px-3 py-1 shadow-[4px_4px_0_0_#F97316]"
-            style={{ transform: "skewX(-8deg)" }}
-          >
-            <div className="text-center" style={{ transform: "skewX(8deg)" }}>
-              <div className="text-2xl sm:text-3xl font-black italic leading-none tracking-tight text-[#1D4ED8]">
-                TCT
-              </div>
-              <div className="mt-0.5 text-[7px] sm:text-[8px] font-semibold uppercase tracking-wider text-slate-700">
-                Tâm Chí Tài
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <p className="hidden md:block flex-1 text-center text-xs lg:text-sm italic text-slate-700">
-          Chuyên luyện thi vào 10, HSA, TSA và THPT
-        </p>
-
-        <div className="hidden sm:flex items-center shrink-0">
-          <span
-            className="block w-5 h-7 bg-[#F97316] mr-1.5"
-            style={{ transform: "skewX(-20deg)" }}
-          />
-          <span
-            className="block w-5 h-7 bg-[#F97316] mr-3"
-            style={{ transform: "skewX(-20deg)" }}
-          />
-          <div
-            className="border-2 border-[#1D4ED8] bg-white px-4 py-1.5"
-            style={{ transform: "skewX(-20deg)" }}
-          >
-            <span
-              className="block text-[10px] lg:text-[11px] italic font-semibold text-[#1D4ED8] whitespace-nowrap"
-              style={{ transform: "skewX(20deg)" }}
-            >
-              Chuyên Toán Tư Duy - Trắc Nghiệm Tia Chớp
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* Khu vực trung tâm bìa */}
-      <div className="flex-1 flex flex-col items-center justify-center text-center px-6 pb-6">
-        <h3 className="text-lg sm:text-2xl lg:text-3xl font-extrabold uppercase tracking-tight text-[#1D4ED8] max-w-3xl leading-tight">
-          {examTitle}
-        </h3>
-        <div className="mt-3.5 h-px w-20 bg-slate-200" />
-        <p className="mt-3.5 text-xs sm:text-sm font-semibold text-[#1D4ED8]">
-          {"Bài giảng chữa chi tiết • Giọng đọc AI Thầy Nam Minh • " + count + " câu"}
-        </p>
-      </div>
-    </div>
-  );
-}
-
-function OutroCoverTct({
-  examTitle,
-  count,
-  onReplay
-}: {
-  examTitle: string;
-  count: number;
-  onReplay: () => void;
-}) {
-  return (
-    <div className="flex-1 min-h-0 flex flex-col items-center justify-center text-center bg-white px-6 py-10">
-      <div className="w-10 h-10 rounded-full bg-blue-50 border border-blue-200 flex items-center justify-center">
-        <Check className="w-5 h-5 text-[#1D4ED8]" />
-      </div>
-      <h3 className="mt-4 text-xl sm:text-2xl font-extrabold uppercase tracking-tight text-[#1D4ED8]">
-        Hoàn thành bài chữa
-      </h3>
-      <p className="mt-2 text-sm text-slate-600 max-w-md">
-        {"Bạn đã xem hết " + count + " câu của " + examTitle + "."}
-      </p>
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          onReplay();
-        }}
-        className="mt-5 inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer hover:bg-blue-800 transition"
-      >
-        <RotateCcw className="w-3.5 h-3.5" />
-        <span>Xem lại từ đầu</span>
-      </button>
     </div>
   );
 }
@@ -1408,10 +1212,7 @@ export default function HomeworkVideoPlayer({
     [effectiveWrongOnly, baseLessons, wrongSet]
   );
 
-  const timeline = useMemo(
-    () => buildTimeline(shownLessons, examTitle),
-    [shownLessons, examTitle]
-  );
+  const timeline = useMemo(() => buildTimeline(shownLessons), [shownLessons]);
   const totalMs = timeline[timeline.length - 1]?.globalEndMs ?? 0;
 
   const hasAnyRealAudio = useMemo(
@@ -1430,6 +1231,7 @@ export default function HomeworkVideoPlayer({
   const globalRef = useRef(0);
   const playingRef = useRef(false);
   const rateRef = useRef(1);
+  const voiceOnRef = useRef(hasAnyRealAudio);
   const totalRef = useRef(totalMs);
   const timelineRef = useRef(timeline);
   const draggingRef = useRef(false);
@@ -1437,6 +1239,9 @@ export default function HomeworkVideoPlayer({
   const barRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   const preloadAudioRef = useRef<HTMLAudioElement>(null);
+  const activeAudioSrcRef = useRef<string>("");
+  const pendingAudioSeekSecRef = useRef<number | null>(null);
+  const failedAudioUrlsRef = useRef<Set<string>>(new Set());
   const preloadedUrlRef = useRef<string>("");
   const stepsScrollRef = useRef<HTMLDivElement>(null);
   const pendingJumpRef = useRef<{ questionNumber: number; autoPlay: boolean } | null>(null);
@@ -1447,6 +1252,7 @@ export default function HomeworkVideoPlayer({
 
   playingRef.current = playing;
   rateRef.current = rate;
+  voiceOnRef.current = voiceOn;
   totalRef.current = totalMs;
   timelineRef.current = timeline;
 
@@ -1456,12 +1262,17 @@ export default function HomeworkVideoPlayer({
 
   const segIndex = findSegmentIndex(timeline, globalMs);
   const seg = timeline[segIndex];
-  const lesson = seg?.kind === "question" ? seg.questionLesson : undefined;
+  const lesson = seg?.questionLesson;
   const localMs = seg ? Math.max(0, globalMs - seg.globalStartMs) : 0;
   const audioUrl = lesson?.audioUrl || "";
 
-  const { idx: stepIdx, progress: stepProgress } = useMemo(
-    () => (lesson ? getStepState(lesson, localMs) : { idx: -1, progress: 0 }),
+  const isAudioUsable = useCallback(
+    (url?: string) => Boolean(url && !failedAudioUrlsRef.current.has(url)),
+    []
+  );
+
+  const stepIdx = useMemo(
+    () => (lesson ? getStepIndex(lesson, localMs) : -1),
     [lesson, localMs]
   );
   const currentStep: AiLessonStepWithNote | undefined =
@@ -1483,35 +1294,57 @@ export default function HomeworkVideoPlayer({
         pa.type !== "none" &&
         Boolean(pa.highlightText) &&
         (pa.target === "prompt" || i === 0);
-      if (isPromptTarget && pa?.highlightText && (i < stepIdx || stepProgress > 0.15)) {
+      if (isPromptTarget && pa?.highlightText) {
         found = { phrase: pa.highlightText, style: pa.type as MarkSpec["style"] };
       }
     }
     return found;
-  }, [lesson, stepIdx, stepProgress]);
+  }, [lesson, stepIdx]);
 
-  /* ---- Seek đồng bộ chính xác với <audio> ---- */
-  const seekToGlobalMs = useCallback((ms: number) => {
-    const tl = timelineRef.current;
-    const clamped = clamp(ms, 0, totalRef.current);
-    globalRef.current = clamped;
-    setGlobalMs(clamped);
+  /* ---- Seek đồng bộ tuyệt đối với <audio> ---- */
+  const seekToGlobalMs = useCallback(
+    (ms: number) => {
+      const tl = timelineRef.current;
+      const clamped = clamp(ms, 0, totalRef.current);
+      globalRef.current = clamped;
+      setGlobalMs(clamped);
 
-    const targetSeg = tl[findSegmentIndex(tl, clamped)];
-    const a = audioRef.current;
-    if (a && targetSeg?.kind === "question" && targetSeg.questionLesson?.audioUrl) {
-      const targetLocalSec = Math.max(0, (clamped - targetSeg.globalStartMs) / 1000);
-      try {
-        if (a.getAttribute("src") !== targetSeg.questionLesson.audioUrl) {
-          a.src = targetSeg.questionLesson.audioUrl;
-        }
-        a.currentTime = targetLocalSec;
-        if (playingRef.current && a.paused) {
-          a.play().catch(() => undefined);
-        }
-      } catch {}
-    }
-  }, []);
+      const targetSeg = tl[findSegmentIndex(tl, clamped)];
+      const a = audioRef.current;
+      const targetAudioUrl = targetSeg?.questionLesson?.audioUrl;
+
+      if (!a) return;
+
+      if (targetSeg && isAudioUsable(targetAudioUrl) && targetAudioUrl) {
+        const targetLocalSec = Math.max(0, (clamped - targetSeg.globalStartMs) / 1000);
+        try {
+          if (activeAudioSrcRef.current !== targetAudioUrl) {
+            activeAudioSrcRef.current = targetAudioUrl;
+            pendingAudioSeekSecRef.current = targetLocalSec;
+            a.src = targetAudioUrl;
+            a.load();
+          } else if (a.readyState >= 1) {
+            pendingAudioSeekSecRef.current = null;
+            a.currentTime = targetLocalSec;
+          } else {
+            pendingAudioSeekSecRef.current = targetLocalSec;
+          }
+          a.playbackRate = rateRef.current;
+          a.muted = !voiceOnRef.current;
+          if (playingRef.current) {
+            a.play().catch((err) => {
+              if (err && err.name === "NotAllowedError") setPlaying(false);
+            });
+          }
+        } catch {}
+      } else {
+        activeAudioSrcRef.current = "";
+        pendingAudioSeekSecRef.current = null;
+        a.pause();
+      }
+    },
+    [isAudioUsable]
+  );
 
   /* ---- Deep-link nhảy thẳng tới initialQuestionNumber & đồng bộ timeline ---- */
   useEffect(() => {
@@ -1534,9 +1367,10 @@ export default function HomeworkVideoPlayer({
       }
 
       const found = timeline.find(
-        (s) => s.kind === "question" && s.questionLesson?.questionNumber === initialQuestionNumber
+        (s) => s.questionLesson?.questionNumber === initialQuestionNumber
       );
       if (found) {
+        playingRef.current = shouldAutoPlay;
         seekToGlobalMs(found.globalStartMs);
         setPlaying(shouldAutoPlay);
         return;
@@ -1547,22 +1381,90 @@ export default function HomeworkVideoPlayer({
       const pending = pendingJumpRef.current;
       pendingJumpRef.current = null;
       const found = timeline.find(
-        (s) => s.kind === "question" && s.questionLesson?.questionNumber === pending.questionNumber
+        (s) => s.questionLesson?.questionNumber === pending.questionNumber
       );
       if (found) {
+        playingRef.current = pending.autoPlay;
         seekToGlobalMs(found.globalStartMs);
         setPlaying(pending.autoPlay);
         return;
       }
     }
 
+    playingRef.current = false;
     setPlaying(false);
-    globalRef.current = 0;
-    setGlobalMs(0);
+    seekToGlobalMs(0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [timeline, initialQuestionNumber, jumpSignal]);
 
-  /* ---- Playback Engine 60fps đồng bộ MP3 thật (không bao giờ cắt ngang âm thanh) ---- */
+  /* ---- Xử lý sự kiện từ phần tử <audio> (100% khóa nhịp theo audioRef) ---- */
+  const handleAudioLoadedMetadata = useCallback(() => {
+    const a = audioRef.current;
+    if (!a) return;
+    if (pendingAudioSeekSecRef.current !== null) {
+      const sec = pendingAudioSeekSecRef.current;
+      pendingAudioSeekSecRef.current = null;
+      try {
+        a.currentTime = Number.isFinite(a.duration) ? Math.min(sec, Math.max(0, a.duration - 0.05)) : sec;
+      } catch {}
+    }
+    a.playbackRate = rateRef.current;
+    a.muted = !voiceOnRef.current;
+    if (playingRef.current && a.paused) {
+      a.play().catch((err) => {
+        if (err && err.name === "NotAllowedError") setPlaying(false);
+      });
+    }
+  }, []);
+
+  const handleAudioTimeUpdate = useCallback(() => {
+    if (!playingRef.current || draggingRef.current) return;
+    const a = audioRef.current;
+    if (!a || a.seeking || a.ended) return;
+
+    const tl = timelineRef.current;
+    const curSeg = tl[findSegmentIndex(tl, globalRef.current)];
+    const segUrl = curSeg?.questionLesson?.audioUrl;
+    if (!curSeg || !segUrl || activeAudioSrcRef.current !== segUrl) return;
+
+    const audioLocalMs = a.currentTime * 1000;
+    const cappedLocalMs = Math.min(audioLocalMs, Math.max(0, curSeg.durationMs - 10));
+    const syncedGlobal = curSeg.globalStartMs + cappedLocalMs;
+
+    globalRef.current = syncedGlobal;
+    setGlobalMs(syncedGlobal);
+  }, []);
+
+  const handleAudioEnded = useCallback(() => {
+    if (!playingRef.current) return;
+    const tl = timelineRef.current;
+    const idx = findSegmentIndex(tl, globalRef.current);
+    const curSeg = tl[idx];
+    if (!curSeg) return;
+
+    const nextSeg = tl[idx + 1];
+    if (!nextSeg) {
+      const endMs = totalRef.current;
+      globalRef.current = endMs;
+      setGlobalMs(endMs);
+      setPlaying(false);
+      return;
+    }
+
+    const nextMs = nextSeg.globalStartMs;
+    globalRef.current = nextMs;
+    setGlobalMs(nextMs);
+  }, []);
+
+  const handleAudioError = useCallback(() => {
+    const failedUrl = activeAudioSrcRef.current;
+    if (failedUrl) {
+      failedAudioUrlsRef.current.add(failedUrl);
+      activeAudioSrcRef.current = "";
+    }
+  }, []);
+
+  /* ---- Playback Engine 60fps: Khóa 100% theo audioRef.current.currentTime khi có MP3 ---- */
   useEffect(() => {
     if (!playing) return;
     let raf = 0;
@@ -1571,35 +1473,42 @@ export default function HomeworkVideoPlayer({
     const tick = (now: number) => {
       const dt = now - last;
       last = now;
+
+      if (draggingRef.current) {
+        raf = requestAnimationFrame(tick);
+        return;
+      }
+
       const tl = timelineRef.current;
       const cur = globalRef.current;
       const curSeg = tl[findSegmentIndex(tl, cur)];
+      const segAudioUrl = curSeg?.questionLesson?.audioUrl;
       const a = audioRef.current;
-      let next: number;
 
-      if (
-        curSeg?.kind === "question" &&
-        curSeg.questionLesson?.audioUrl &&
-        a &&
-        !a.paused &&
-        !a.ended &&
-        a.readyState >= 2
-      ) {
-        const audioDrivenMs = curSeg.globalStartMs + a.currentTime * 1000;
-        // Giữ nguyên trong câu hiện tại cho tới khi audio thực sự đọc xong
-        next = Math.min(Math.max(audioDrivenMs, cur), Math.max(curSeg.globalEndMs - 30, curSeg.globalStartMs));
-      } else if (
-        curSeg?.kind === "question" &&
-        curSeg.questionLesson?.audioUrl &&
-        a &&
-        a.ended
-      ) {
-        // Khi MP3 của câu hiện tại đã phát hết 100%, chuyển sang câu tiếp theo
-        next = curSeg.globalEndMs;
-      } else {
-        next = cur + dt * rateRef.current;
+      if (curSeg && isAudioUsable(segAudioUrl)) {
+        // Khi câu hỏi có MP3 thật: 100% đồng bộ theo audioRef.current.currentTime * 1000
+        if (
+          a &&
+          activeAudioSrcRef.current === segAudioUrl &&
+          !a.seeking &&
+          !a.paused &&
+          !a.ended &&
+          a.readyState >= 2
+        ) {
+          const audioLocalMs = a.currentTime * 1000;
+          const cappedLocalMs = Math.min(audioLocalMs, Math.max(0, curSeg.durationMs - 10));
+          const syncedGlobal = curSeg.globalStartMs + cappedLocalMs;
+          if (Math.abs(syncedGlobal - globalRef.current) >= 8) {
+            globalRef.current = syncedGlobal;
+            setGlobalMs(syncedGlobal);
+          }
+        }
+        raf = requestAnimationFrame(tick);
+        return;
       }
 
+      // Bộ đếm ảo CHỈ chạy khi câu không có MP3 (bộ demo) hoặc audio gặp lỗi mạng
+      let next = cur + dt * rateRef.current;
       if (next >= totalRef.current) {
         next = totalRef.current;
         globalRef.current = next;
@@ -1615,48 +1524,58 @@ export default function HomeworkVideoPlayer({
 
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [playing]);
+  }, [playing, isAudioUsable]);
 
-  /* ---- Đồng bộ src, tốc độ và trạng thái phát của <audio> ---- */
+  /* ---- Đồng bộ nguồn <audio> khi chuyển sang câu khác ---- */
   const segId = seg?.id;
   useEffect(() => {
     const a = audioRef.current;
     if (!a) return;
-    if (!audioUrl) {
+
+    if (!isAudioUsable(audioUrl) || !audioUrl) {
+      activeAudioSrcRef.current = "";
+      pendingAudioSeekSecRef.current = null;
       a.pause();
       return;
     }
 
-    if (a.getAttribute("src") !== audioUrl) {
-      a.src = audioUrl;
-    }
-
     const curSeg = timelineRef.current[findSegmentIndex(timelineRef.current, globalRef.current)];
     const targetSec = Math.max(0, (globalRef.current - (curSeg?.globalStartMs ?? 0)) / 1000);
-    if (Math.abs(a.currentTime - targetSec) > 0.35) {
+
+    if (activeAudioSrcRef.current !== audioUrl) {
+      activeAudioSrcRef.current = audioUrl;
+      pendingAudioSeekSecRef.current = targetSec;
+      a.src = audioUrl;
+      a.load();
+    } else if (a.readyState >= 1 && Math.abs(a.currentTime - targetSec) > 0.45) {
       try {
         a.currentTime = targetSec;
       } catch {}
     }
 
     a.playbackRate = rateRef.current;
-    a.muted = !voiceOn;
+    a.muted = !voiceOnRef.current;
     if (playingRef.current) {
-      a.play().catch(() => undefined);
+      a.play().catch((err) => {
+        if (err && err.name === "NotAllowedError") setPlaying(false);
+      });
     }
-  }, [audioUrl, segId, voiceOn]);
+  }, [audioUrl, segId, isAudioUsable]);
 
+  /* ---- Đồng bộ play / pause / tốc độ / âm lượng mà không reset currentTime ---- */
   useEffect(() => {
     const a = audioRef.current;
     if (!a) return;
     a.playbackRate = rate;
     a.muted = !voiceOn;
-    if (audioUrl && playing) {
-      a.play().catch(() => undefined);
+    if (isAudioUsable(audioUrl) && playing) {
+      a.play().catch((err) => {
+        if (err && err.name === "NotAllowedError") setPlaying(false);
+      });
     } else {
       a.pause();
     }
-  }, [playing, rate, voiceOn, audioUrl]);
+  }, [playing, rate, voiceOn, audioUrl, isAudioUsable]);
 
   /* ---- Preload MP3 của câu kế tiếp khi đạt 70% thời lượng câu hiện tại ---- */
   useEffect(() => {
@@ -1664,8 +1583,7 @@ export default function HomeworkVideoPlayer({
     if (localMs / lesson.totalDurationMs < 0.7) return;
 
     const nextSeg = timeline[segIndex + 1];
-    const nextAudioUrl =
-      nextSeg?.kind === "question" ? nextSeg.questionLesson?.audioUrl : undefined;
+    const nextAudioUrl = nextSeg?.questionLesson?.audioUrl;
     if (!nextAudioUrl || preloadedUrlRef.current === nextAudioUrl) return;
 
     const pre = preloadAudioRef.current;
@@ -1678,7 +1596,7 @@ export default function HomeworkVideoPlayer({
 
   /* ---- Fallback Web Speech API khi câu demo chưa có audioUrl ---- */
   const fallbackSpeechText =
-    lesson && !audioUrl ? cleanSpeechForDisplay(currentStep?.speech) : "";
+    lesson && !isAudioUsable(audioUrl) ? cleanSpeechForDisplay(currentStep?.speech) : "";
   useEffect(() => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
     const synth = window.speechSynthesis;
@@ -1689,7 +1607,7 @@ export default function HomeworkVideoPlayer({
     synth.cancel();
     const u = new SpeechSynthesisUtterance(fallbackSpeechText);
     u.lang = "vi-VN";
-    u.rate = clamp(rate * 1.12, 0.9, 2);
+    u.rate = clamp(rate * 1.15, 0.9, 2);
     const voice = synth
       .getVoices()
       .find((v) => v.lang && v.lang.toLowerCase().startsWith("vi"));
@@ -1723,7 +1641,12 @@ export default function HomeworkVideoPlayer({
   };
 
   const togglePlay = () => {
-    if (!playing && globalRef.current >= totalRef.current) seekToGlobalMs(0);
+    if (!playing && globalRef.current >= totalRef.current - 50) {
+      playingRef.current = true;
+      seekToGlobalMs(0);
+      setPlaying(true);
+      return;
+    }
     setPlaying((p) => !p);
   };
 
@@ -1772,37 +1695,22 @@ export default function HomeworkVideoPlayer({
   const progressPct = totalMs > 0 ? (globalMs / totalMs) * 100 : 0;
 
   const jumpToLesson = (l: AiQuestionLesson) => {
-    const target = timeline.find(
-      (s) => s.kind === "question" && s.questionLesson?.questionId === l.questionId
-    );
+    const target = timeline.find((s) => s.questionLesson?.questionId === l.questionId);
     if (target) seekToGlobalMs(target.globalStartMs);
   };
 
   /* ---------------------------------------------------------------- */
-  /* Render nội dung từng trang (Smooth Paper Scroll)                 */
+  /* Render bảng chữa câu hiện tại (vào thẳng Câu 1 ngay giây 00:00)   */
   /* ---------------------------------------------------------------- */
 
   const renderCurrentScene = () => {
-    if (!seg) return null;
-
-    if (seg.kind === "intro") {
-      return <IntroCoverTct examTitle={examTitle} count={shownLessons.length} />;
-    }
-
-    if (seg.kind === "outro") {
+    if (!lesson) {
       return (
-        <OutroCoverTct
-          examTitle={examTitle}
-          count={shownLessons.length}
-          onReplay={() => {
-            seekToGlobalMs(0);
-            setPlaying(true);
-          }}
-        />
+        <div className="flex-1 min-h-0 flex items-center justify-center bg-white text-xs text-slate-400">
+          Chưa có bài giảng bảng trắng AI cho đề này.
+        </div>
       );
     }
-
-    if (!lesson) return null;
 
     return (
       <div className="flex-1 min-h-0 flex flex-col bg-white">
@@ -1828,7 +1736,7 @@ export default function HomeworkVideoPlayer({
                 className={cn(
                   "shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors",
                   answerRevealed
-                    ? "bg-blue-50 border-blue-200 text-[#1D4ED8]"
+                    ? "bg-red-50/70 border-[#DC2626] text-[#DC2626]"
                     : "bg-[#F8FAFC] border-slate-200/90 text-slate-400"
                 )}
               >
@@ -1852,7 +1760,7 @@ export default function HomeworkVideoPlayer({
                     className={cn(
                       "flex items-center gap-1.5 px-2 py-1 rounded-md border text-[12px] transition-colors min-w-0",
                       isRight
-                        ? "bg-blue-50 border-blue-200 text-[#1D4ED8] font-semibold"
+                        ? "bg-red-50/60 border-[#DC2626] text-[#DC2626] font-semibold"
                         : "bg-[#F8FAFC] border-slate-200/90 text-slate-700"
                     )}
                   >
@@ -1865,7 +1773,7 @@ export default function HomeworkVideoPlayer({
           )}
         </div>
 
-        {/* VÙNG 2 (TRÁI 60%) + VÙNG 3 (PHẢI 40% - NỀN TRẮNG SẠCH) */}
+        {/* VÙNG 2 (TRÁI 60%: LỜI GIẢI LỘ DÒNG SẠCH SẼ) + VÙNG 3 (PHẢI 40%: BẢNG HÌNH VẼ TRẮNG SẠCH) */}
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-5 lg:grid-rows-1">
           <div
             ref={stepsScrollRef}
@@ -1879,7 +1787,7 @@ export default function HomeworkVideoPlayer({
                   key={lesson.questionId + "-" + st.stepIndex}
                   step={st as AiLessonStepWithNote}
                   isCurrent={i === stepIdx}
-                  progress={i === stepIdx ? stepProgress : 1}
+                  isFinalStep={i === lesson.steps.length - 1}
                   mediaMap={mediaMap}
                 />
               ))
@@ -1897,7 +1805,7 @@ export default function HomeworkVideoPlayer({
           </div>
         </div>
 
-        {/* PHỤ ĐỀ (đã làm sạch thẻ nhấn [[...]] và |) */}
+        {/* PHỤ ĐỀ */}
         {subsOn && (
           <div className="shrink-0 bg-slate-900 text-white px-4 py-2 min-h-[40px] flex items-center justify-center text-center text-xs sm:text-[13px] leading-snug">
             {cleanSpeechForDisplay(currentStep?.speech)}
@@ -1910,12 +1818,21 @@ export default function HomeworkVideoPlayer({
   return (
     <div
       ref={rootRef}
+      aria-label={"Bảng giảng AI: " + examTitle}
       className={cn(
         "w-full flex flex-col gap-3",
         isFullscreen && "h-full bg-[#F1F5F9] p-3 overflow-y-auto"
       )}
     >
-      <audio ref={audioRef} preload="auto" className="hidden" />
+      <audio
+        ref={audioRef}
+        preload="auto"
+        onLoadedMetadata={handleAudioLoadedMetadata}
+        onTimeUpdate={handleAudioTimeUpdate}
+        onEnded={handleAudioEnded}
+        onError={handleAudioError}
+        className="hidden"
+      />
       <audio ref={preloadAudioRef} preload="auto" className="hidden" />
 
       {/* KHUNG BẢNG GIẢNG (16:9 trên Desktop, dọc trên Mobile) */}
@@ -1929,9 +1846,9 @@ export default function HomeworkVideoPlayer({
         <AnimatePresence mode="popLayout" initial={false}>
           <motion.div
             key={seg?.id || "empty"}
-            initial={{ opacity: 0, y: 36 }}
+            initial={{ opacity: 0, y: 32 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -36 }}
+            exit={{ opacity: 0, y: -32 }}
             transition={{ duration: 0.45, ease: PAPER_SCROLL_EASE }}
             className="flex-1 min-h-0 flex flex-col"
           >
@@ -1941,7 +1858,7 @@ export default function HomeworkVideoPlayer({
 
         {!playing && (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
-            <span className="w-14 h-14 rounded-full bg-[#1D4ED8]/90 text-white flex items-center justify-center">
+            <span className="w-14 h-14 rounded-full bg-[#1D4ED8]/90 text-white flex items-center justify-center shadow-sm">
               <Play className="w-6 h-6 fill-white ml-0.5" />
             </span>
           </div>
@@ -1950,7 +1867,7 @@ export default function HomeworkVideoPlayer({
 
       {/* THANH ĐIỀU KHIỂN CHUẨN VIDEO & DANH SÁCH CÂU */}
       <div className="bg-white border border-slate-200/90 rounded-xl p-3 space-y-3">
-        {/* Thanh tua tổng hợp có vạch chia phân đoạn */}
+        {/* Thanh tua tổng hợp có vạch chia phân đoạn từng câu */}
         <div
           ref={barRef}
           role="slider"
@@ -1990,7 +1907,7 @@ export default function HomeworkVideoPlayer({
               className="pointer-events-none absolute bottom-full mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md bg-slate-900 text-white text-[11px] font-medium px-2 py-1 z-30"
               style={{ left: clamp(hover.pct * 100, 8, 92) + "%" }}
             >
-              {formatTime(hover.ms) + " • " + segmentLabel(hoverSeg)}
+              {formatTime(hover.ms) + " • " + hoverSeg.title}
             </div>
           )}
         </div>
@@ -2126,6 +2043,7 @@ export default function HomeworkVideoPlayer({
                   key={l.questionId}
                   type="button"
                   onClick={() => {
+                    playingRef.current = true;
                     jumpToLesson(l);
                     setPlaying(true);
                   }}
