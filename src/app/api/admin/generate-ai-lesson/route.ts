@@ -242,7 +242,7 @@ async function synthesizeEdgeTtsChunk(
 }
 
 /* ------------------------------------------------------------------ */
-/* Schema & Prompt biên kịch sư phạm Gemini 2.5 Flash                  */
+/* Schema & Prompt biên kịch sư phạm Gemini 3.5 Flash Lite             */
 /* ------------------------------------------------------------------ */
 
 const LESSON_RESPONSE_SCHEMA = {
@@ -354,16 +354,18 @@ QUY TẮC BẮT BUỘC:
    - Nếu câu hỏi thuần đại số/tính toán không cần hình, đặt diagram.type = "none", elements = [].`;
 
 interface GenerateAiLessonRequest {
+  mode?: "full" | "tts_only";
   examId: string;
   questionId: string;
   questionNumber: number;
   questionLabel?: string;
-  promptHtml: string;
+  promptHtml?: string;
   options?: { key: string; textHtml: string }[];
   correctAnswer?: string;
   teacherSolution?: string;
   imageUrl?: string;
   voiceName?: string;
+  existingLesson?: AiQuestionLesson;
 }
 
 function sanitizeIdPart(raw: string): string {
@@ -411,11 +413,12 @@ function normalizeElements(rawList: any[]): AiDiagramElement[] {
     const el: AiDiagramElement = {
       id: String(item.id || `el-${idx}`),
       kind: item.kind,
-      stroke: typeof item.stroke === "string" && item.stroke.trim()
-        ? item.stroke.trim()
-        : dashed
-          ? "#64748B"
-          : "#1E293B",
+      stroke:
+        typeof item.stroke === "string" && item.stroke.trim()
+          ? item.stroke.trim()
+          : dashed
+            ? "#64748B"
+            : "#1E293B",
       strokeWidth:
         typeof item.strokeWidth === "number" && item.strokeWidth > 0
           ? Math.min(2.2, item.strokeWidth)
@@ -453,11 +456,131 @@ function normalizePenAction(raw: any, stepIndex: number): AiPenAction | undefine
   return {
     type,
     target:
-      raw.target === "prompt" || (stepIndex === 0 && typeof raw.highlightText === "string" && raw.highlightText.trim())
+      raw.target === "prompt" ||
+      (stepIndex === 0 && typeof raw.highlightText === "string" && raw.highlightText.trim())
         ? "prompt"
         : "board",
     highlightText: typeof raw.highlightText === "string" ? raw.highlightText.trim() : undefined,
     color: typeof raw.color === "string" && raw.color.trim() ? raw.color.trim() : "#DC2626"
+  };
+}
+
+/**
+ * Dùng chung cho cả mode="full" và mode="tts_only":
+ * Thu âm tuần tự từng bước qua Edge-TTS (48kbps mono), tính chính xác startMs/endMs,
+ * ghép 1 file MP3 duy nhất và upload lên Supabase Storage bucket "exam-media".
+ */
+async function synthesizeStepsAndUploadAudio(params: {
+  examId: string;
+  questionId: string;
+  questionLabel: string;
+  voiceName: string;
+  rawSteps: any[];
+  preserveSpeechRaw?: boolean;
+}): Promise<{
+  steps: AiLessonStep[];
+  totalDurationMs: number;
+  audioUrl: string;
+}> {
+  const { examId, questionId, questionLabel, voiceName, rawSteps, preserveSpeechRaw } = params;
+  const synthesizedChunks: Buffer[] = [];
+  let ttsAvailable = true;
+  let cursorMs = 0;
+  const finalizedSteps: AiLessonStep[] = [];
+
+  for (let i = 0; i < rawSteps.length; i++) {
+    const st = rawSteps[i];
+    const rawSpeech = String(st?.speech || "").trim();
+    const ttsSpeech = sanitizeSpeechForTts(rawSpeech);
+    let stepDurationMs = estimateSpeechDurationMs(ttsSpeech || rawSpeech);
+
+    if (ttsAvailable && ttsSpeech) {
+      try {
+        const chunkBuf = await synthesizeEdgeTtsChunk(ttsSpeech, voiceName);
+        const rawAudioMs = Math.round((chunkBuf.length / BYTES_PER_SEC_48KBPS) * 1000);
+        stepDurationMs = Math.max(2500, rawAudioMs + STEP_PAUSE_MS);
+        synthesizedChunks.push(chunkBuf);
+        if (i < rawSteps.length - 1) {
+          synthesizedChunks.push(PAUSE_SILENCE_BUFFER);
+        }
+      } catch (ttsErr) {
+        console.warn(
+          `[generate-ai-lesson] Edge-TTS fallback cho ${questionLabel} (bước ${i}):`,
+          ttsErr instanceof Error ? ttsErr.message : ttsErr
+        );
+        ttsAvailable = false;
+        synthesizedChunks.length = 0;
+      }
+    }
+
+    const startMs = cursorMs;
+    const endMs = cursorMs + stepDurationMs;
+    cursorMs = endMs;
+
+    finalizedSteps.push({
+      stepIndex: i,
+      startMs,
+      endMs,
+      boardTitle: String(
+        st?.boardTitle || (i === 0 ? "Bước 0: Phân tích đề bài" : `Bước ${i}`)
+      ).trim(),
+      boardLatex: String(st?.boardLatex || "").trim(),
+      speech: preserveSpeechRaw ? rawSpeech : ttsSpeech,
+      highlightDiagramIds: Array.isArray(st?.highlightDiagramIds)
+        ? st.highlightDiagramIds.map((x: any) => String(x)).filter(Boolean)
+        : undefined,
+      penAction: normalizePenAction(st?.penAction, i)
+    });
+  }
+
+  let audioUrl = "";
+  if (ttsAvailable && synthesizedChunks.length > 0) {
+    const finalMp3Buffer = Buffer.concat(synthesizedChunks);
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+    if (supabaseUrl && supabaseServiceKey && finalMp3Buffer.length > 0) {
+      try {
+        const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey, {
+          auth: { persistSession: false, autoRefreshToken: false }
+        });
+
+        const storagePath = `ai-lessons-audio/${sanitizeIdPart(examId)}/${sanitizeIdPart(
+          questionId
+        )}_${Date.now()}.mp3`;
+
+        const { error: uploadError } = await supabaseAdmin.storage
+          .from("exam-media")
+          .upload(storagePath, finalMp3Buffer, {
+            contentType: "audio/mpeg",
+            cacheControl: "31536000",
+            upsert: true
+          });
+
+        if (!uploadError) {
+          const { data: pub } = supabaseAdmin.storage
+            .from("exam-media")
+            .getPublicUrl(storagePath);
+          audioUrl = pub?.publicUrl || "";
+        } else {
+          console.warn(
+            "[generate-ai-lesson] Upload Supabase Storage thất bại:",
+            uploadError.message
+          );
+        }
+      } catch (storageErr) {
+        console.warn(
+          "[generate-ai-lesson] Lỗi ngoại lệ khi upload Supabase Storage:",
+          storageErr instanceof Error ? storageErr.message : storageErr
+        );
+      }
+    }
+  }
+
+  return {
+    steps: finalizedSteps,
+    totalDurationMs: Math.max(cursorMs, 3000),
+    audioUrl
   };
 }
 
@@ -468,7 +591,68 @@ function normalizePenAction(raw: any, stepIndex: number): AiPenAction | undefine
 export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as Partial<GenerateAiLessonRequest>;
+    const mode = body.mode === "tts_only" ? "tts_only" : "full";
 
+    /* -------------------------------------------------------------- */
+    /* CHẾ ĐỘ 1: tts_only (Bỏ qua Gemini, chỉ thu âm lại Edge-TTS)    */
+    /* -------------------------------------------------------------- */
+    if (mode === "tts_only") {
+      const existingLesson = body.existingLesson;
+      const examId = String(body.examId || "").trim();
+      const questionId = String(body.questionId || existingLesson?.questionId || "").trim();
+      const questionNumber = Number(
+        body.questionNumber || existingLesson?.questionNumber || 1
+      );
+      const questionLabel = String(
+        body.questionLabel || existingLesson?.questionLabel || `Câu ${questionNumber}`
+      ).trim();
+      const voiceName =
+        String(body.voiceName || existingLesson?.voiceName || DEFAULT_VOICE).trim() ||
+        DEFAULT_VOICE;
+
+      if (
+        !examId ||
+        !questionId ||
+        !existingLesson ||
+        !Array.isArray(existingLesson.steps) ||
+        existingLesson.steps.length === 0
+      ) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Thiếu dữ liệu existingLesson hoặc danh sách bước để thu âm lại."
+          },
+          { status: 400 }
+        );
+      }
+
+      const { steps, totalDurationMs, audioUrl } = await synthesizeStepsAndUploadAudio({
+        examId,
+        questionId,
+        questionLabel,
+        voiceName,
+        rawSteps: existingLesson.steps,
+        preserveSpeechRaw: true
+      });
+
+      const updatedLesson: AiQuestionLesson = {
+        ...existingLesson,
+        questionId,
+        questionNumber,
+        questionLabel,
+        voiceName,
+        audioUrl,
+        totalDurationMs,
+        steps,
+        updatedAt: new Date().toISOString()
+      };
+
+      return NextResponse.json({ success: true, lesson: updatedLesson }, { status: 200 });
+    }
+
+    /* -------------------------------------------------------------- */
+    /* CHẾ ĐỘ 2: full (Gemini 3.5 Flash Lite + Edge-TTS Nam Minh)     */
+    /* -------------------------------------------------------------- */
     const examId = String(body.examId || "").trim();
     const questionId = String(body.questionId || "").trim();
     const questionNumber = Number(body.questionNumber || 1);
@@ -495,7 +679,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // BƯỚC 1: Biên kịch sư phạm bằng Gemini 2.5 Flash
     const ai = new GoogleGenAI({ apiKey: geminiApiKey });
 
     const optionsBlock =
@@ -551,95 +734,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // BƯỚC 2: Thu âm tuần tự từng bước qua Edge-TTS (vi-VN-NamMinhNeural) & đo thời lượng ms
-    const synthesizedChunks: Buffer[] = [];
-    let ttsAvailable = true;
-    let cursorMs = 0;
-    const finalizedSteps: AiLessonStep[] = [];
-
-    for (let i = 0; i < rawSteps.length; i++) {
-      const st = rawSteps[i];
-      const cleanSpeech = sanitizeSpeechForTts(String(st?.speech || ""));
-      let stepDurationMs = estimateSpeechDurationMs(cleanSpeech);
-
-      if (ttsAvailable && cleanSpeech) {
-        try {
-          const chunkBuf = await synthesizeEdgeTtsChunk(cleanSpeech, voiceName);
-          const rawAudioMs = Math.round((chunkBuf.length / BYTES_PER_SEC_48KBPS) * 1000);
-          stepDurationMs = Math.max(2500, rawAudioMs + STEP_PAUSE_MS);
-          synthesizedChunks.push(chunkBuf);
-          if (i < rawSteps.length - 1) {
-            synthesizedChunks.push(PAUSE_SILENCE_BUFFER);
-          }
-        } catch (ttsErr) {
-          console.warn(
-            `[generate-ai-lesson] Edge-TTS fallback cho ${questionLabel} (bước ${i}):`,
-            ttsErr instanceof Error ? ttsErr.message : ttsErr
-          );
-          ttsAvailable = false;
-          synthesizedChunks.length = 0;
-        }
-      }
-
-      const startMs = cursorMs;
-      const endMs = cursorMs + stepDurationMs;
-      cursorMs = endMs;
-
-      finalizedSteps.push({
-        stepIndex: i,
-        startMs,
-        endMs,
-        boardTitle: String(st?.boardTitle || (i === 0 ? "Bước 0: Phân tích đề bài" : `Bước ${i}`)).trim(),
-        boardLatex: String(st?.boardLatex || "").trim(),
-        speech: cleanSpeech,
-        highlightDiagramIds: Array.isArray(st?.highlightDiagramIds)
-          ? st.highlightDiagramIds.map((x: any) => String(x)).filter(Boolean)
-          : undefined,
-        penAction: normalizePenAction(st?.penAction, i)
-      });
-    }
-
-    // BƯỚC 3: Ghép file MP3 duy nhất & upload lên Supabase Storage bucket "exam-media"
-    let audioUrl = "";
-    if (ttsAvailable && synthesizedChunks.length > 0) {
-      const finalMp3Buffer = Buffer.concat(synthesizedChunks);
-      const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-      const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-      if (supabaseUrl && supabaseServiceKey && finalMp3Buffer.length > 0) {
-        try {
-          const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey, {
-            auth: { persistSession: false, autoRefreshToken: false }
-          });
-
-          const storagePath = `ai-lessons-audio/${sanitizeIdPart(examId)}/${sanitizeIdPart(
-            questionId
-          )}_${Date.now()}.mp3`;
-
-          const { error: uploadError } = await supabaseAdmin.storage
-            .from("exam-media")
-            .upload(storagePath, finalMp3Buffer, {
-              contentType: "audio/mpeg",
-              cacheControl: "31536000",
-              upsert: true
-            });
-
-          if (!uploadError) {
-            const { data: pub } = supabaseAdmin.storage
-              .from("exam-media")
-              .getPublicUrl(storagePath);
-            audioUrl = pub?.publicUrl || "";
-          } else {
-            console.warn("[generate-ai-lesson] Upload Supabase Storage thất bại:", uploadError.message);
-          }
-        } catch (storageErr) {
-          console.warn(
-            "[generate-ai-lesson] Lỗi ngoại lệ khi upload Supabase Storage:",
-            storageErr instanceof Error ? storageErr.message : storageErr
-          );
-        }
-      }
-    }
+    const { steps, totalDurationMs, audioUrl } = await synthesizeStepsAndUploadAudio({
+      examId,
+      questionId,
+      questionLabel,
+      voiceName,
+      rawSteps
+    });
 
     const lesson: AiQuestionLesson = {
       questionId,
@@ -652,9 +753,9 @@ export async function POST(req: NextRequest) {
       teacherSolution,
       audioUrl,
       voiceName,
-      totalDurationMs: Math.max(cursorMs, 3000),
+      totalDurationMs,
       diagram: normalizeDiagram(parsed?.diagram, imageUrl),
-      steps: finalizedSteps,
+      steps,
       updatedAt: new Date().toISOString()
     };
 
