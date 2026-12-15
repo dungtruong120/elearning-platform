@@ -43,8 +43,10 @@ export interface HomeworkVideoPlayerProps {
   /** Số thứ tự các câu học sinh làm sai (để lọc "Chỉ phát câu làm sai"). */
   wrongQuestionNumbers?: number[];
   mediaMap?: Record<string, string>;
-  /** Tự động nhảy tới câu này khi khởi tạo. */
+  /** Tự động nhảy tới câu này khi khởi tạo hoặc khi jumpSignal thay đổi. */
   initialQuestionNumber?: number;
+  /** Tăng giá trị mỗi khi cần nhảy thẳng & tự động phát tới initialQuestionNumber (kể cả khi bấm lại cùng 1 câu). */
+  jumpSignal?: number;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1087,7 +1089,8 @@ export default function HomeworkVideoPlayer({
   lessons,
   wrongQuestionNumbers,
   mediaMap,
-  initialQuestionNumber
+  initialQuestionNumber,
+  jumpSignal = 0
 }: HomeworkVideoPlayerProps) {
   const baseLessons = useMemo(
     () => (lessons && lessons.length > 0 ? lessons : DEMO_AI_LESSONS),
@@ -1143,6 +1146,11 @@ export default function HomeworkVideoPlayer({
   const preloadAudioRef = useRef<HTMLAudioElement>(null);
   const preloadedUrlRef = useRef<string>("");
   const stepsScrollRef = useRef<HTMLDivElement>(null);
+  const pendingJumpRef = useRef<{ questionNumber: number; autoPlay: boolean } | null>(null);
+  const lastHandledJumpRef = useRef<{ q?: number; signal: number }>({
+    q: undefined,
+    signal: -1
+  });
 
   playingRef.current = playing;
   rateRef.current = rate;
@@ -1205,24 +1213,64 @@ export default function HomeworkVideoPlayer({
           a.src = targetSeg.questionLesson.audioUrl;
         }
         a.currentTime = targetLocalSec;
+        if (playingRef.current && a.paused) {
+          a.play().catch(() => undefined);
+        }
       } catch {}
     }
   }, []);
 
-  /* ---- Reset khi đổi danh sách câu / câu khởi đầu ---- */
+  /* ---- Deep-link nhảy thẳng tới initialQuestionNumber & đồng bộ timeline ---- */
   useEffect(() => {
-    setPlaying(false);
-    let target = 0;
-    if (initialQuestionNumber !== undefined) {
+    const isNewJumpRequest =
+      initialQuestionNumber !== undefined &&
+      (lastHandledJumpRef.current.q !== initialQuestionNumber ||
+        lastHandledJumpRef.current.signal !== jumpSignal);
+
+    if (isNewJumpRequest) {
+      lastHandledJumpRef.current = { q: initialQuestionNumber, signal: jumpSignal };
+      const shouldAutoPlay = jumpSignal > 0;
+
+      // Nếu câu đích đang bị ẩn bởi bộ lọc "Chỉ phát câu làm sai", tự động tắt bộ lọc và chờ timeline cập nhật
+      if (effectiveWrongOnly && !wrongSet.has(initialQuestionNumber)) {
+        pendingJumpRef.current = {
+          questionNumber: initialQuestionNumber,
+          autoPlay: shouldAutoPlay
+        };
+        setWrongOnly(false);
+        return;
+      }
+
       const found = timeline.find(
         (s) => s.kind === "question" && s.questionLesson?.questionNumber === initialQuestionNumber
       );
-      if (found) target = found.globalStartMs;
+      if (found) {
+        seekToGlobalMs(found.globalStartMs);
+        setPlaying(shouldAutoPlay);
+        return;
+      }
     }
-    globalRef.current = target;
-    setGlobalMs(target);
+
+    // Xử lý nhảy đang chờ ngay sau khi bộ lọc "Chỉ phát câu làm sai" vừa được tắt
+    if (pendingJumpRef.current) {
+      const pending = pendingJumpRef.current;
+      pendingJumpRef.current = null;
+      const found = timeline.find(
+        (s) => s.kind === "question" && s.questionLesson?.questionNumber === pending.questionNumber
+      );
+      if (found) {
+        seekToGlobalMs(found.globalStartMs);
+        setPlaying(pending.autoPlay);
+        return;
+      }
+    }
+
+    // Thay đổi timeline thông thường (đổi bộ đề hoặc học sinh tự bấm bật/tắt lọc câu sai)
+    setPlaying(false);
+    globalRef.current = 0;
+    setGlobalMs(0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [timeline, initialQuestionNumber]);
+  }, [timeline, initialQuestionNumber, jumpSignal]);
 
   /* ---- Playback Engine 60fps đồng bộ MP3 thật ---- */
   useEffect(() => {
@@ -1718,30 +1766,50 @@ export default function HomeworkVideoPlayer({
           </IconButton>
         </div>
 
-        {/* Thanh chọn nhanh câu hỏi & lọc câu làm sai */}
-        <div className="pt-3 border-t border-slate-100 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700">
-              Danh sách câu
-            </span>
-            {hasWrongData && (
+        {/* Thanh nhắc thông minh & bộ lọc câu làm sai */}
+        {wrongCount > 0 && (
+          <div className="pt-3 border-t border-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#F8FAFC] border border-slate-200/90">
+              <div className="text-xs text-slate-700 leading-snug">
+                <span className="font-bold text-[#DC2626]">{wrongCount} câu làm sai</span>
+                <span> đã có bài giảng bảng trắng AI. Bật chế độ lọc để ôn tập trọng tâm.</span>
+              </div>
               <button
                 type="button"
-                disabled={wrongCount === 0}
                 onClick={() => setWrongOnly((v) => !v)}
                 aria-pressed={effectiveWrongOnly}
                 className={cn(
-                  "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition",
-                  wrongCount === 0
-                    ? "bg-[#F8FAFC] border-slate-200/90 text-slate-400 cursor-not-allowed"
-                    : effectiveWrongOnly
-                      ? "bg-blue-50 border-blue-200 text-[#1D4ED8] cursor-pointer"
-                      : "bg-white border-slate-200/90 text-slate-700 hover:bg-[#F8FAFC] cursor-pointer"
+                  "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer shrink-0",
+                  effectiveWrongOnly
+                    ? "bg-[#DC2626] border-[#DC2626] text-white"
+                    : "bg-white border-red-200 text-[#DC2626] hover:bg-red-50"
                 )}
               >
                 {effectiveWrongOnly && <Check className="w-3 h-3" />}
-                <span>{"Chỉ phát câu làm sai (" + wrongCount + ")"}</span>
+                <span>{"Chỉ phát câu làm sai (" + wrongCount + " câu)"}</span>
               </button>
+            </div>
+          </div>
+        )}
+
+        {/* Thanh chọn nhanh câu hỏi & trạng thái câu đang phát */}
+        <div className={cn("space-y-2", wrongCount === 0 && "pt-3 border-t border-slate-100")}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700">
+                Danh sách câu ({shownLessons.length})
+              </span>
+              {lesson && (
+                <span className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-[10px] font-semibold text-[#1D4ED8]">
+                  {"Đang phát: " + lesson.questionLabel}
+                </span>
+              )}
+            </div>
+
+            {hasWrongData && wrongCount === 0 && (
+              <span className="text-[11px] font-medium text-slate-400">
+                Không có câu làm sai trong bộ bài giảng này
+              </span>
             )}
           </div>
 
