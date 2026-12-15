@@ -5,22 +5,25 @@
  * 24kHz 48kbps) lưu trên Supabase Storage bucket `exam-media`.
  */
 
-/** Thao tác của cây bút stylus khi nhấn mạnh từ khóa đề bài hoặc kết quả trên bảng. */
+/** Thao tác của cây bút stylus khi nhấn mạnh từ khóa đề bài hoặc kết quả trên trang vở. */
 export interface AiPenAction {
   type: "none" | "underline" | "circle" | "box";
   /**
    * Vị trí bút nhấn mạnh:
    * - "prompt": khoanh / gạch chân cụm từ khóa ngay trên đề bài gốc.
-   * - "board" (mặc định): gạch chân / đóng khung dòng kết quả trên bảng lời giải.
+   * - "board" (mặc định): gạch chân / khoanh tròn elip dòng kết quả trên trang vở.
    */
   target?: "board" | "prompt";
-  /** Cụm từ hoặc biểu thức cần gạch chân / khoanh tròn / đóng khung nhấn mạnh. */
+  /** Cụm từ hoặc biểu thức cần gạch chân / khoanh tròn nhấn mạnh. */
   highlightText?: string;
   /** Màu nét bút nhấn, mặc định "#DC2626". */
   color?: string;
 }
 
-/** Ghim chú thích trực quan theo tọa độ phần trăm (0–100) đè trực tiếp lên ảnh gốc của đề thi. */
+/** Màu mực giáo viên viết tay trên trang vở iPad (GoodNotes / Notability). */
+export type AiInkColor = "black" | "blue" | "red";
+
+/** Ghim chú thích theo tọa độ phần trăm (giữ lại cho tương thích ngược với dữ liệu cũ). */
 export interface AiImagePin {
   /** Tọa độ ngang theo phần trăm chiều rộng ảnh gốc (0–100). */
   xPercent: number;
@@ -101,15 +104,19 @@ export interface AiLessonStep {
   startMs: number;
   /** Mốc kết thúc trong nội bộ câu hỏi (ms). */
   endMs: number;
-  /** Lời giảng sư phạm tiếng Việt tự nhiên (không chứa LaTeX thô) cho ElevenLabs / Edge-TTS. */
+  /** Lời giảng tự nhiên như thầy giáo ngồi cạnh chỉ bài (không chứa LaTeX thô) cho ElevenLabs / Edge-TTS. */
   speech: string;
-  /** Nhãn bước ngắn gọn, VD: "Bước 0: Phân tích giả thiết". */
+  /** Nhãn nội bộ ngắn gọn phục vụ quản trị Step Editor (KHÔNG hiển thị trên trang vở học sinh). */
   boardTitle?: string;
-  /** Nội dung lời giải & công thức KaTeX viết lên bảng ($...$, $$...$$). */
+  /** Nội dung viết tay cô đọng lên trang vở ($...$, $$...$$), phân tách dòng bằng \n. */
   boardLatex: string;
   /** Các cụm từ nguyên văn trên đề bài gốc cần gạch chân/bôi vàng ở bước này. */
   promptHighlights?: string[];
-  /** Các ghim chỉ dẫn trực quan theo tọa độ % (0–100) đè trực tiếp lên ảnh đề gốc. */
+  /** Các ký tự phương án nhiễu bị gạch chéo đỏ loại bỏ ở bước này, VD: ["C", "D"]. */
+  crossedOptions?: string[];
+  /** Màu mực giáo viên viết trên trang vở iPad: "black" (#0F172A), "blue" (#1D4ED8), "red" (#DC2626). */
+  inkColor?: AiInkColor;
+  /** Trường tương thích ngược; luôn để trống khi sinh bài giảng mới (chỉ dùng annotations của giáo viên). */
   imagePins?: AiImagePin[];
   /** Chú thích trực quan ngắn gọn (hỗ trợ $...$) hiển thị bên dưới ảnh ở bước này. */
   diagramNote?: string;
