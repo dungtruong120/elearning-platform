@@ -124,7 +124,8 @@ function speakFractionPart(expr: string): string {
  * - Dấu âm trước số (`-1`, `-2`, `(-2; 4)`...) -> `âm 1`, `âm 2` (tránh đọc thành "gạch ngang một").
  * - Phiên âm chuẩn cụm toán học: `y =` -> `i bằng `, `y(` -> `i tại `, `x =` -> `ích bằng `,
  *   `x \to` -> `ích tiến tới `, `\pm\infty` -> `cộng trừ vô cùng`, `\frac{a}{b}` -> `a phần b`.
- * - Gộp sạch từ/biến lặp liền kề (`y y bằng`, `i i bằng`, `x x bằng`).
+ * - Phiên âm chữ cái đáp án `D` độc lập (`loại B, C, D`, `đáp án D`, `chọn D`) -> `Đê` (tránh đọc thành "Dê").
+ * - Gộp sạch từ/biến lặp liền kề (`y y bằng`, `i i bằng`, `x x bằng`, `y, i bằng`).
  */
 function normalizeVietnameseMathSpeech(text: string): string {
   let s = String(text || "");
@@ -138,8 +139,9 @@ function normalizeVietnameseMathSpeech(text: string): string {
     .replace(/\$/g, " ");
 
   const dupWordRe = /(^|[\s,.;:!?()'"-])(\p{L}+)\s+\2(?=$|[\s,.;:!?()'"-])/giu;
-  s = s.replace(dupWordRe, "$1$2");
-  s = s.replace(dupWordRe, "$1$2");
+  for (let pass = 0; pass < 3; pass++) {
+    s = s.replace(dupWordRe, "$1$2");
+  }
 
   for (let pass = 0; pass < 4; pass++) {
     const next = s.replace(/\\d?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, (_, num, den) => {
@@ -156,19 +158,25 @@ function normalizeVietnameseMathSpeech(text: string): string {
     .replace(/[-−]\s*\\infty|[-−]\s*∞/g, " âm vô cùng ")
     .replace(/\\infty|∞/g, " vô cùng ");
 
+  // Gộp biến lặp trước khi phiên âm (`y y =`, `i y =`, `x x =`)
   s = s
-    .replace(/(?<![a-zA-Z\p{L}])x\s*(?:\\to|\\rightarrow|->|→)/giu, " ích tiến tới ")
-    .replace(/(?<![a-zA-Z\p{L}])y\s*(?:\\to|\\rightarrow|->|→)/giu, " i tiến tới ")
-    .replace(/(?<![a-zA-Z\p{L}])y\s*'\s*=/giu, " i phẩy bằng ")
-    .replace(/(?<![a-zA-Z\p{L}])y\s*'\s*\(([^()]+)\)/giu, " i phẩy tại $1 ")
-    .replace(/(?<![a-zA-Z\p{L}])y\s*'\s*\(/giu, " i phẩy tại ")
-    .replace(/(?<![a-zA-Z\p{L}])y\s*=/giu, " i bằng ")
-    .replace(/(?<![a-zA-Z\p{L}])y\s*\(([^()]+)\)/giu, " i tại $1 ")
-    .replace(/(?<![a-zA-Z\p{L}])y\s*\(/giu, " i tại ")
-    .replace(/(?<![a-zA-Z\p{L}])x\s*=/giu, " ích bằng ")
-    .replace(/(?<![a-zA-Z\p{L}])x\s*\(([^()]+)\)/giu, " ích tại $1 ")
-    .replace(/(?<![a-zA-Z\p{L}])f\s*'\s*\(\s*x\s*\)/giu, " ép phẩy ích ")
-    .replace(/(?<![a-zA-Z\p{L}])f\s*\(\s*x\s*\)/giu, " ép ích ")
+    .replace(/(?<![a-zA-Z\p{L}\d])(?:y|i)(?:[\s,]+(?:y|i))+(?=\s*(?:'|\(|=|\\to|\\rightarrow|->|→|bằng))/giu, "y")
+    .replace(/(?<![a-zA-Z\p{L}\d])(?:x|ích)(?:[\s,]+(?:x|ích))+(?=\s*(?:\(|=|\\to|\\rightarrow|->|→|bằng))/giu, "x");
+
+  s = s
+    .replace(/(?<![a-zA-Z\p{L}\d])x\s*(?:\\to|\\rightarrow|->|→)/giu, " ích tiến tới ")
+    .replace(/(?<![a-zA-Z\p{L}\d])y\s*(?:\\to|\\rightarrow|->|→)/giu, " i tiến tới ")
+    .replace(/(?<![a-zA-Z\p{L}\d])y\s*'\s*=/giu, " i phẩy bằng ")
+    .replace(/(?<![a-zA-Z\p{L}\d])y\s*'\s*\(([^()]+)\)/giu, " i phẩy tại $1 ")
+    .replace(/(?<![a-zA-Z\p{L}\d])y\s*'\s*\(/giu, " i phẩy tại ")
+    .replace(/(?<![a-zA-Z\p{L}\d])y\s*=/giu, " i bằng ")
+    .replace(/(?<![a-zA-Z\p{L}\d])y\s*\(([^()]+)\)/giu, " i tại $1 ")
+    .replace(/(?<![a-zA-Z\p{L}\d])y\s*\(/giu, " i tại ")
+    .replace(/(?<![a-zA-Z\p{L}\d])y(?=\s+(?:bằng|dương|âm|khác|cực đại|cực tiểu|lớn hơn|nhỏ hơn|tiến tới)\b)/giu, "i")
+    .replace(/(?<![a-zA-Z\p{L}\d])x\s*=/giu, " ích bằng ")
+    .replace(/(?<![a-zA-Z\p{L}\d])x\s*\(([^()]+)\)/giu, " ích tại $1 ")
+    .replace(/(?<![a-zA-Z\p{L}\d])f\s*'\s*\(\s*x\s*\)/giu, " ép phẩy ích ")
+    .replace(/(?<![a-zA-Z\p{L}\d])f\s*\(\s*x\s*\)/giu, " ép ích ")
     .replace(/(\d+)\s*x(?![a-zA-Z\p{L}])/giu, "$1 ích");
 
   s = s
@@ -197,12 +205,22 @@ function normalizeVietnameseMathSpeech(text: string): string {
     .replace(/(?<![\p{L}\d)\]])[-−](\d+(?:[.,]\d+)?)/gu, "âm $1")
     .replace(/(\d+)\s+[-−]\s+(\d+)/g, "$1 trừ $2");
 
+  // Phiên âm đáp án / ký hiệu chữ D đứng độc lập -> "Đê" (tránh đọc thành "Dê")
+  s = s
+    .replace(/(?<![a-zA-Z\p{L}\d])D(?![a-zA-Z\p{L}\d])/gu, "Đê")
+    .replace(
+      /(?<=(?:đáp án|phương án|chọn|loại|khoanh|gạch|bỏ|câu|nốt|còn)\s+(?:[ABCabc]\s*[,vàhoặc\s]+)*)d(?![a-zA-Z\p{L}\d])/giu,
+      "Đê"
+    );
+
   s = s.replace(/\s+/g, " ").trim();
-  s = s.replace(dupWordRe, "$1$2");
-  s = s.replace(dupWordRe, "$1$2");
-  s = s.replace(/(^|[\s,.;:!?()'"-])(?:y\s+i|i\s+y)(?=$|[\s,.;:!?()'"-])/giu, "$1i");
-  s = s.replace(/(^|[\s,.;:!?()'"-])(?:x\s+ích|ích\s+x)(?=$|[\s,.;:!?()'"-])/giu, "$1ích");
-  s = s.replace(dupWordRe, "$1$2");
+  for (let pass = 0; pass < 3; pass++) {
+    s = s
+      .replace(dupWordRe, "$1$2")
+      .replace(/(^|[\s,.;:!?()'"-])(?:y|i)(?:[\s,]+(?:y|i))+(?=\s+(?:bằng|phẩy|tại|tiến tới|dương|âm|khác|cực))/giu, "$1i")
+      .replace(/(^|[\s,.;:!?()'"-])(?:y\s+i|i\s+y|y\s+y|i\s+i)(?=$|[\s,.;:!?()'"-])/giu, "$1i")
+      .replace(/(^|[\s,.;:!?()'"-])(?:x\s+ích|ích\s+x|x\s+x|ích\s+ích)(?=$|[\s,.;:!?()'"-])/giu, "$1ích");
+  }
 
   return s
     .replace(/\s+([,.;:!?])/g, "$1")
@@ -801,18 +819,18 @@ QUY TẮC BẮT BUỘC:
    - Đi thẳng vào điểm mấu chốt ngay giây đầu tiên, dứt khoát, trực quan (VD: "Nhìn vào đồ thị này, đập vào mắt đầu tiên là đường tiệm cận đứng nằm ở ích bằng âm một, nên mình gạch bỏ ngay hai đáp án C và D.").
    - Tuyệt đối không dùng emoji.
 2. Lời thoại đọc (speech) tối ưu cho ElevenLabs Voice Clone / Edge-TTS:
-   - Toàn bộ speech của các nhịp sẽ được NỐI THÀNH MỘT BÀI NÓI LIỀN MẠCH và thu âm 1 lần duy nhất, nên mỗi speech là 1-3 câu hoàn chỉnh kết thúc bằng dấu chấm, các nhịp tiếp nối tự nhiên như một mạch giảng, không lặp lại câu mở đầu.
+   - Toàn bộ speech của các nhịp sẽ được NỐI THÀNH MỘT BÀI NÓI LIỀN MẠCH và thu âm 1 lần duy nhất, nên mỗi speech là 1-2 câu hoàn chỉnh kết thúc bằng dấu chấm, các nhịp tiếp nối tự nhiên như một mạch giảng, không lặp lại câu mở đầu.
    - TUYỆT ĐỐI KHÔNG chứa ký hiệu LaTeX thô (\\frac, \\sqrt, ^2, $, \\cdot, \\Leftrightarrow...), KHÔNG dùng ngoặc vuông [[...]] hay dấu gạch đứng |.
-   - Phiên âm chuẩn 100% sang tiếng Việt tự nhiên: số âm đọc là "âm một", "âm hai"; phân số đọc "a phần b"; biến toán học đọc "i bằng...", "ích bằng...", "ích tiến tới cộng trừ vô cùng".
-   - TUYỆT ĐỐI không lặp từ hay lặp tên biến liền nhau (không viết "y y bằng", "x x bằng").
+   - Phiên âm chuẩn 100% sang tiếng Việt tự nhiên: số âm đọc là "âm một", "âm hai"; phân số đọc "a phần b"; biến toán học đọc "i bằng...", "ích bằng...", "ích tiến tới cộng trừ vô cùng"; phương án D đọc là "Đê" (VD: "loại B, C, Đê").
+   - TUYỆT ĐỐI không lặp từ hay lặp tên biến liền nhau (không viết "y y bằng", "i i bằng", "x x bằng").
    - Ngắt nhịp bằng dấu phẩy (,) và dấu chấm (.) như hơi thở tự nhiên của người nói.
-3. LỜI GIẢI TRÊN BẢNG VIDEO (boardTitle + boardLatex):
-   - boardTitle: tiêu đề ý ngắn 3-8 từ tiếng Việt như đầu mục trên bảng (VD: "Xác định tiệm cận đứng", "Kiểm tra điểm đi qua", "Kết luận đáp án"), KHÔNG có tiền tố "Bước n:". Trình phát hiển thị boardTitle thành đầu mục có chấm tròn đỏ, các dòng boardLatex thụt lề bên dưới.
-   - QUY TẮC DẤU $: CHỈ bọc CÔNG THỨC TOÁN HỌC trong $...$. TUYỆT ĐỐI KHÔNG bọc chữ tiếng Việt vào $...$ vì KaTeX sẽ biến chữ thành chữ nghiêng dính liền. ĐÚNG: "TCĐ: $x = -1$", "Mẫu số $= 0 \\Rightarrow x = -1$", "Loại C, D." — SAI: "$TCĐ: x = -1$", "$Mẫu số = 0$ nên loại C".
-   - Viết thật ngắn gọn, súc tích bằng ký hiệu toán học như thầy viết tay lên giấy nháp sạch (VD: "TCĐ: $x = -1 \\Rightarrow$ loại C, D.", "Đồ thị đi qua $(-2; 4) \\Rightarrow y(-2) = \\frac{-2-2}{-2+1} = 4$ (thỏa mãn).", "$\\Rightarrow$ Chọn A.").
+3. KỊCH BẢN CÔ ĐỌNG 3 Ý VỪA KHÍT KHUNG 16:9 (boardTitle + boardLatex):
+   - Với câu nhận biết / thông hiểu: xuất ĐÚNG 3 ý chính cô đọng (tổng thời lượng bài nói khoảng 25-32 giây), mỗi ý tối đa 2-3 dòng ngắn gọn để toàn bộ bài giải nằm trọn trong khung video 16:9 không cần cuộn dọc (chỉ tăng lên 4 ý nếu bài vận dụng nhiều bước hoặc giáo viên gắn chú thích vượt quá 3 bước).
+   - boardTitle: tiêu đề ý ngắn 3-7 từ tiếng Việt hiển thị thành đầu mục có chấm tròn đỏ trên bảng (VD: "Xác định tiệm cận đứng", "Xác định tiệm cận ngang", "Kiểm tra điểm đi qua và chọn đáp án"), KHÔNG có tiền tố "Bước n:".
+   - QUY TẮC DẤU $: CHỈ bọc CÔNG THỨC TOÁN HỌC trong $...$. TUYỆT ĐỐI KHÔNG bọc chữ tiếng Việt (TCĐ, TCN, Loại, Chọn, Mẫu số, Đồ thị...) vào trong $...$ vì KaTeX sẽ biến chữ tiếng Việt thành chữ nghiêng dính liền. ĐÚNG: "TCĐ: $x = -1$", "TCN: $y = 1 \\Rightarrow$ loại C, D.", "Mẫu số $= 0 \\Rightarrow x = -1$", "$\\Rightarrow$ Chọn A." — SAI: "$TCĐ: x = -1$", "$Loại C, D$", "$Mẫu số = 0$".
    - TUYỆT ĐỐI KHÔNG viết các tiền tố máy móc như "Bước 0:", "Bước 1:", "Bước 2:", "Phân tích giả thiết:", "Kết luận:" vào trong boardLatex.
    - MỌI biểu thức toán học, biến số, phương trình, phân số, giới hạn BẮT BUỘC bọc trong $...$ hoặc $$...$$.
-   - Tách mỗi ý viết thành 1 dòng riêng bằng \\n để trang vở lộ dần tự nhiên theo từng dòng.
+   - Tách mỗi ý viết thành 1 dòng ngắn gọn bằng \\n (tối đa 2-3 dòng mỗi ý).
 4. BA MÀU MỰC IPAD (inkColor) & GẠCH CHÉO ĐÁP ÁN NHIỄU (crossedOptions):
    - inkColor = "black": Các bước biến đổi đại số, thay số, tính toán chính.
    - inkColor = "blue": Công thức nhớ nhanh, định lý áp dụng, nhận xét bẫy hoặc mẹo giải nhanh.
@@ -906,16 +924,46 @@ function normalizeInkColor(raw: unknown, isFinalStep: boolean): AiInkColor {
 }
 
 /**
- * Sửa lỗi AI lỡ bọc chữ tiếng Việt vào $...$ (VD: `$TCĐ: x = -1$` -> `TCĐ: $x = -1$`)
+ * Sửa lỗi AI lỡ bọc chữ tiếng Việt vào $...$ (VD: `$TCĐ: x = -1$` -> `TCĐ: $x = -1$`,
+ * `$Mẫu số = 0$` -> `Mẫu số $= 0$`, `$Loại C, D$` -> `Loại C, D`)
  * để KaTeX không biến chữ tiếng Việt thành chữ nghiêng dính liền.
  */
+const VI_DIACRITIC_RE = /[àáảãạăắằẳẵặâấầẩẫậđèéẻẽẹêếềểễệìíỉĩịòóỏõọôốồổỗộơớờởỡợùúủũụưứừửữựỳýỷỹỵ]/i;
+
 function repairVietnameseInsideMath(line: string): string {
   return String(line || "").replace(/(?<!\$)\$(?!\$)([^$\n]+?)\$(?!\$)/g, (whole, inner: string) => {
-    const m = inner.match(/^\s*([^:=\\{}^_$]{2,40}?)\s*:\s*(.+)$/);
-    if (!m) return whole;
-    const label = m[1].trim();
-    if (!/\p{L}{2,}/u.test(label)) return whole;
-    return `${label}: $${m[2].trim()}$`;
+    const trimmed = inner.trim();
+    if (!trimmed || trimmed.includes("\\text{")) return whole;
+
+    // 1. Dạng nhãn có dấu hai chấm: `$TCĐ: x = -1$` -> `TCĐ: $x = -1$`
+    const colonMatch = trimmed.match(/^([^:=\\{}^_$]{2,40}?)\s*:\s*(.+)$/);
+    if (colonMatch) {
+      const label = colonMatch[1].trim();
+      if (/\p{L}{2,}/u.test(label)) {
+        return `${label}: $${colonMatch[2].trim()}$`;
+      }
+    }
+
+    // 2. Cụm tiếng Việt thuần túy không có lệnh LaTeX hay toán tử: `$Loại C, D$`, `$Chọn A$`
+    if (
+      (VI_DIACRITIC_RE.test(trimmed) || /^(?:TCĐ|TCN|Loại|Chọn|Đáp án)\b/i.test(trimmed)) &&
+      !/[=<>+\-*/^_\\{}]/.test(trimmed)
+    ) {
+      return trimmed;
+    }
+
+    // 3. Cụm từ tiếng Việt đứng đầu ngay trước toán tử toán học: `$Mẫu số = 0 \Rightarrow x = -1$`
+    const proseHead = trimmed.match(
+      /^((?:TCĐ|TCN|[\p{L}]{2,}(?:\s+[\p{L}]{1,})+))\s+((?:=|\\neq|\\le|\\ge|<|>|\\Rightarrow|\\Leftrightarrow|\\implies|\\to)[\s\S]+)$/u
+    );
+    if (proseHead) {
+      const head = proseHead[1].trim();
+      if (VI_DIACRITIC_RE.test(head) || /^(?:TCĐ|TCN)$/i.test(head)) {
+        return `${head} $${proseHead[2].trim()}$`;
+      }
+    }
+
+    return whole;
   });
 }
 
@@ -1397,7 +1445,10 @@ export async function POST(req: NextRequest) {
     const maxAnnotatedStep = hasTeacherAnnotations
       ? Math.max(...(teacherAnnotations as TeacherAnnotationItem[]).map((a) => a.stepIndex))
       : 0;
-    const minStepsTarget = Math.min(6, Math.max(4, maxAnnotatedStep + 1));
+    const minStepsTarget = hasTeacherAnnotations
+      ? Math.min(5, Math.max(3, maxAnnotatedStep + 1))
+      : 3;
+    const maxStepsTarget = Math.max(4, minStepsTarget);
 
     const imageInstruction = hasTeacherAnnotations
       ? [
@@ -1406,7 +1457,7 @@ export async function POST(req: NextRequest) {
             : "Giáo viên đã gắn các nét vẽ chú thích vector lên ảnh đề gốc.",
           "DANH SÁCH NÉT VẼ CỦA GIÁO VIÊN (BẮT BUỘC GIẢNG KHỚP 100%):",
           formatTeacherAnnotationsForPrompt(teacherAnnotations as TeacherAnnotationItem[]),
-          `Hãy biên kịch ít nhất ${minStepsTarget} nhịp giảng (stepIndex từ 0 đến ${minStepsTarget - 1}) sao cho mỗi nhịp nhắc đúng các đường tiệm cận / hệ trục Oxy / điểm mà giáo viên đã gắn cho nhịp đó và viết diagramNote ngắn gọn dưới ảnh.`
+          `Hãy biên kịch ${minStepsTarget} nhịp giảng cô đọng (stepIndex từ 0 đến ${minStepsTarget - 1}) sao cho mỗi nhịp nhắc đúng các đường tiệm cận / hệ trục Oxy / điểm mà giáo viên đã gắn cho nhịp đó và viết diagramNote ngắn gọn dưới ảnh.`
         ].join("\n")
       : imageUrl
         ? visionImagePart
@@ -1424,7 +1475,7 @@ export async function POST(req: NextRequest) {
         ? `LỜI GIẢI & MẸO CỦA GIÁO VIÊN (BẮT BUỘC BÁM SÁT 100%):\n${teacherSolution}`
         : "Lời giải giáo viên: Chưa có, hãy giải ngắn gọn, dễ hiểu theo tư duy thi trắc nghiệm THPT.",
       "",
-      `Hãy xuất JSON gồm topicTag và ${minStepsTarget} đến 6 steps. Giọng nói tự nhiên như thầy ngồi cạnh viết iPad, KHÔNG chào hỏi, KHÔNG ghi "Bước 1:" trong boardLatex, điền rõ inkColor (black/blue/red), crossedOptions khi loại đáp án nhiễu, và promptHighlights nguyên văn từ đề bài.`
+      `Hãy xuất JSON gồm topicTag và ${minStepsTarget === maxStepsTarget ? minStepsTarget : `${minStepsTarget} đến ${maxStepsTarget}`} steps (ưu tiên đúng 3 ý cô đọng khoảng 25-32 giây cho câu nhận biết/thông hiểu, mỗi ý tối đa 2-3 dòng ngắn). CHỈ bọc công thức toán học trong $...$, KHÔNG bọc chữ tiếng Việt (TCĐ, TCN, Loại, Chọn...) trong $. Giọng nói tự nhiên nối liền mạch, đọc đáp án D là "Đê", KHÔNG chào hỏi, điền rõ inkColor (black/blue/red), crossedOptions khi loại đáp án nhiễu, và promptHighlights nguyên văn từ đề bài.`
     ].join("\n\n");
 
     const contentParts: Array<
