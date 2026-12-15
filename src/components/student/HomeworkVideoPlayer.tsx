@@ -1334,7 +1334,7 @@ animate={{ strokeDashoffset: 0, opacity }}
             );
           }
 
-         if (ann.kind === "solid_line") {
+        if (ann.kind === "solid_line") {
             const x2 = ann.x2 ?? ann.x1;
             const y2 = ann.y2 ?? ann.y1;
             return (
