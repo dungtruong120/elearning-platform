@@ -1340,9 +1340,9 @@ function TeacherAnnotationsOverlay({
                 key={`${questionId}-ann-${ann.id}`}
                 d={`M ${ann.x1} ${ann.y1} L ${x2} ${y2}`}
                 pathLength={1}
-strokeDasharray={1}
-initial={{ strokeDashoffset: 1, opacity: 0.4 }}
-animate={{ strokeDashoffset: 0, opacity }}
+                strokeDasharray={1}
+                initial={{ strokeDashoffset: 1, opacity: 0.4 }}
+                animate={{ strokeDashoffset: 0, opacity }}
                 transition={{ duration: 0.5, ease: "easeOut" }}
                 fill="none"
                 stroke={stroke}
@@ -1358,10 +1358,12 @@ animate={{ strokeDashoffset: 0, opacity }}
             const oy = clamp(ann.y1, 4, 96);
             return (
               <g key={`${questionId}-ann-${ann.id}`}>
-                <motion.path
+                <<motion.path
                   d={`M 4 ${oy} L 96 ${oy}`}
-                  initial={{ pathLength: 0, opacity: 0.4 }}
-                  animate={{ pathLength: 1, opacity }}
+                  pathLength={1}
+                  strokeDasharray={1}
+                  initial={{ strokeDashoffset: 1, opacity: 0.4 }}
+                  animate={{ strokeDashoffset: 0, opacity }}
                   transition={{ duration: 0.5, ease: "easeOut" }}
                   fill="none"
                   stroke={stroke}
@@ -1383,8 +1385,10 @@ animate={{ strokeDashoffset: 0, opacity }}
                 />
                 <motion.path
                   d={`M ${ox} 96 L ${ox} 4`}
-                  initial={{ pathLength: 0, opacity: 0.4 }}
-                  animate={{ pathLength: 1, opacity }}
+                  pathLength={1}
+                  strokeDasharray={1}
+                  initial={{ strokeDashoffset: 1, opacity: 0.4 }}
+                  animate={{ strokeDashoffset: 0, opacity }}
                   transition={{ duration: 0.5, ease: "easeOut" }}
                   fill="none"
                   stroke={stroke}
