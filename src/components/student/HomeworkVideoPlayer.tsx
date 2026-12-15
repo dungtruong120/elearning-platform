@@ -630,8 +630,10 @@ function HandDrawnEllipse({
         strokeLinecap="round"
         strokeLinejoin="round"
         vectorEffect="non-scaling-stroke"
-        initial={{ pathLength: 0, opacity: 0.45 } as any}
-        animate={{ pathLength: 1, opacity: 1 } as any}
+        pathLength={1}
+        strokeDasharray={1}
+        initial={{ strokeDashoffset: 1, opacity: 0.45 }}
+        animate={{ strokeDashoffset: 0, opacity: 1 }}
         transition={{ duration: 0.45, ease: "easeOut" }}
       />
     </svg>
@@ -653,8 +655,10 @@ function HandDrawnStrike({ color = PEN_RED }: { color?: string }) {
         strokeWidth={1.85}
         strokeLinecap="round"
         vectorEffect="non-scaling-stroke"
-        initial={{ pathLength: 0, opacity: 0.5 }}
-        animate={{ pathLength: 1, opacity: 0.92 }}
+        pathLength={1}
+        strokeDasharray={1}
+        initial={{ strokeDashoffset: 1, opacity: 0.5 }}
+        animate={{ strokeDashoffset: 0, opacity: 0.92 }}
         transition={{ duration: 0.32, ease: "easeOut" }}
       />
     </svg>
@@ -676,8 +680,10 @@ function HandDrawnUnderline({ color = PEN_RED }: { color?: string }) {
         strokeWidth={1.8}
         strokeLinecap="round"
         vectorEffect="non-scaling-stroke"
-        initial={{ pathLength: 0, opacity: 0.5 }}
-        animate={{ pathLength: 1, opacity: 1 }}
+        pathLength={1}
+        strokeDasharray={1}
+        initial={{ strokeDashoffset: 1, opacity: 0.5 }}
+        animate={{ strokeDashoffset: 0, opacity: 1 }}
         transition={{ duration: 0.35, ease: "easeOut" }}
       />
     </svg>
@@ -1333,8 +1339,10 @@ function TeacherAnnotationsOverlay({
               <motion.path
                 key={`${questionId}-ann-${ann.id}`}
                 d={`M ${ann.x1} ${ann.y1} L ${x2} ${y2}`}
-                initial={{ pathLength: 0, opacity: 0.4 }}
-                animate={{ pathLength: 1, opacity }}
+                pathLength={1}
+strokeDasharray={1}
+initial={{ strokeDashoffset: 1, opacity: 0.4 }}
+animate={{ strokeDashoffset: 0, opacity }}
                 transition={{ duration: 0.5, ease: "easeOut" }}
                 fill="none"
                 stroke={stroke}
