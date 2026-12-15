@@ -23,6 +23,10 @@ import { supabase as defaultSupabaseClient } from "@/lib/supabaseClient";
 import HomeworkVideoPlayer from "@/components/student/HomeworkVideoPlayer";
 import type { AiLessonStep, AiQuestionLesson } from "@/types/ai-lesson";
 
+type AiLessonStepWithNote = AiLessonStep & {
+  diagramNote?: string;
+};
+
 export interface AiLessonGeneratorModalProps {
   isOpen: boolean;
   exam: any | null;
@@ -146,7 +150,14 @@ function extractImageFromQuestion(q: any, mediaMap?: Record<string, string>): st
   if (direct && SAFE_IMG_URL.test(direct)) return direct;
 
   const prompt = String(
-    q?.prompt_html ?? q?.content ?? q?.question_html ?? q?.question ?? q?.prompt ?? q?.promptHtml ?? q?.text ?? ""
+    q?.prompt_html ??
+      q?.content ??
+      q?.question_html ??
+      q?.question ??
+      q?.prompt ??
+      q?.promptHtml ??
+      q?.text ??
+      ""
   );
   const imgToken = prompt.match(/\[img:\$?([^\]$]+)\$?\]/i);
   if (imgToken && imgToken[1]) {
@@ -191,7 +202,14 @@ function flattenExamQuestions(
       Number(q.ai_lesson?.questionNumber ?? q.questionNumber ?? q.number) || seq;
     const questionId = String(q.id || `q-${sectionIndex}-${questionIndex}-${seq}`).trim();
     const promptHtml = String(
-      q.prompt_html ?? q.content ?? q.question_html ?? q.question ?? q.promptHtml ?? q.prompt ?? q.text ?? ""
+      q.prompt_html ??
+        q.content ??
+        q.question_html ??
+        q.question ??
+        q.promptHtml ??
+        q.prompt ??
+        q.text ??
+        ""
     ).trim();
     const correctAnswer = String(
       q.correctAnswer ?? q.correct_answer ?? q.answer ?? q.correct ?? q.key ?? ""
@@ -275,7 +293,10 @@ function cloneWithUpdatedQuestionLesson(
   };
 }
 
-function reindexDraftSteps(steps: AiLessonStep[]): { steps: AiLessonStep[]; totalDurationMs: number } {
+function reindexDraftSteps(steps: AiLessonStepWithNote[]): {
+  steps: AiLessonStepWithNote[];
+  totalDurationMs: number;
+} {
   let cursor = 0;
   const normalized = steps.map((st, idx) => {
     const prevSpan = Math.max(2500, (st.endMs || 0) - (st.startMs || 0) || 4000);
@@ -316,7 +337,7 @@ export default function AiLessonGeneratorModal({
 
   // State cho Trình Sửa Từng Bước (Step Editor)
   const [editingKey, setEditingKey] = useState<string | null>(null);
-  const [draftSteps, setDraftSteps] = useState<AiLessonStep[]>([]);
+  const [draftSteps, setDraftSteps] = useState<AiLessonStepWithNote[]>([]);
   const [savingStepsMode, setSavingStepsMode] = useState<null | "text_only" | "tts_only">(null);
 
   const [batchProgress, setBatchProgress] = useState<{
@@ -333,6 +354,11 @@ export default function AiLessonGeneratorModal({
 
   const workingExamRef = useRef<any | null>(exam);
   const abortBatchRef = useRef<boolean>(false);
+  /**
+   * Theo dõi examId đã khởi tạo để KHÔNG BAO GIỜ ghi đè / reset `teacherNotesMap`
+   * khi state nội bộ hoặc prop `exam` cập nhật trong lúc giáo viên đang gõ.
+   */
+  const initializedExamIdRef = useRef<string | null>(null);
 
   const mediaMap = useMemo<Record<string, string>>(
     () => (workingExam?.media_map || workingExam?.mediaMap || {}) as Record<string, string>,
@@ -340,7 +366,18 @@ export default function AiLessonGeneratorModal({
   );
 
   useEffect(() => {
-    if (!isOpen || !exam) return;
+    if (!isOpen) {
+      initializedExamIdRef.current = null;
+      return;
+    }
+    if (!exam) return;
+
+    const incomingId = String(exam.id ?? "");
+    if (initializedExamIdRef.current === incomingId) {
+      return;
+    }
+
+    initializedExamIdRef.current = incomingId;
     setWorkingExam(exam);
     workingExamRef.current = exam;
     const flat = flattenExamQuestions(exam, exam?.media_map || exam?.mediaMap);
@@ -357,7 +394,7 @@ export default function AiLessonGeneratorModal({
     setErrorMap({});
     setStatusFilter("all");
     abortBatchRef.current = false;
-  }, [isOpen, exam?.id]);
+  }, [isOpen, exam]);
 
   const questionsList = useMemo(
     () => (workingExam ? flattenExamQuestions(workingExam, mediaMap) : []),
@@ -447,7 +484,7 @@ export default function AiLessonGeneratorModal({
         workingExamRef.current = nextExam;
         setWorkingExam(nextExam);
         if (editingKey === item.key) {
-          setDraftSteps(lesson.steps.map((s) => ({ ...s })));
+          setDraftSteps((lesson.steps as AiLessonStepWithNote[]).map((s) => ({ ...s })));
         }
 
         await persistExamToSupabase(nextExam);
@@ -472,7 +509,10 @@ export default function AiLessonGeneratorModal({
     const ok = await generateSingleQuestion(item);
     if (showToast) {
       if (ok) {
-        showToast(`Đã tạo xong bài giảng AI cho ${item.questionLabel} và lưu lên hệ thống.`, "success");
+        showToast(
+          `Đã tạo xong bài giảng AI cho ${item.questionLabel} và lưu lên hệ thống.`,
+          "success"
+        );
       } else {
         showToast(`Tạo bài giảng AI cho ${item.questionLabel} chưa thành công.`, "error");
       }
@@ -492,7 +532,7 @@ export default function AiLessonGeneratorModal({
     }
     setEditingKey(item.key);
     setDraftSteps(
-      item.aiLesson.steps.map((st) => ({
+      (item.aiLesson.steps as AiLessonStepWithNote[]).map((st) => ({
         ...st,
         penAction: st.penAction ? { ...st.penAction } : undefined,
         highlightDiagramIds: st.highlightDiagramIds ? [...st.highlightDiagramIds] : undefined
@@ -502,11 +542,9 @@ export default function AiLessonGeneratorModal({
 
   const handleUpdateDraftStep = (
     idx: number,
-    patch: Partial<Pick<AiLessonStep, "boardTitle" | "boardLatex" | "speech">>
+    patch: Partial<Pick<AiLessonStepWithNote, "boardTitle" | "boardLatex" | "speech" | "diagramNote">>
   ) => {
-    setDraftSteps((prev) =>
-      prev.map((st, i) => (i === idx ? { ...st, ...patch } : st))
-    );
+    setDraftSteps((prev) => prev.map((st, i) => (i === idx ? { ...st, ...patch } : st)));
   };
 
   const handleAddDraftStep = () => {
@@ -521,7 +559,8 @@ export default function AiLessonGeneratorModal({
           endMs: lastEnd + 4000,
           boardTitle: `Bước ${nextIdx}: Giải thích bổ sung`,
           boardLatex: "",
-          speech: ""
+          speech: "",
+          diagramNote: ""
         }
       ];
     });
@@ -610,7 +649,7 @@ export default function AiLessonGeneratorModal({
 
       workingExamRef.current = nextExam;
       setWorkingExam(nextExam);
-      setDraftSteps(finalLesson.steps.map((s) => ({ ...s })));
+      setDraftSteps((finalLesson.steps as AiLessonStepWithNote[]).map((s) => ({ ...s })));
 
       await persistExamToSupabase(nextExam);
       if (onExamUpdated) {
@@ -738,7 +777,7 @@ export default function AiLessonGeneratorModal({
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-1">
-              Giọng đọc Nam Minh (Edge-TTS 48kbps) kết hợp chỉnh sửa từng bước và thu âm lại nhanh không tốn quota AI.
+              Giọng đọc Nam Minh SSML biểu cảm (tốc độ +16%, nhấn [[từ khóa]], ngắt |) kết hợp sửa từng bước và thu âm lại nhanh.
             </p>
           </div>
 
@@ -1010,12 +1049,13 @@ export default function AiLessonGeneratorModal({
                       rows={3}
                       disabled={isGenerating || batchProgress.running}
                       value={teacherNotesMap[item.key] ?? ""}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
                         setTeacherNotesMap((prev) => ({
                           ...prev,
-                          [item.key]: e.target.value
-                        }))
-                      }
+                          [item.key]: nextVal
+                        }));
+                      }}
                       placeholder="Nhập hướng dẫn giải, công thức giải nhanh hoặc cảnh báo bẫy học sinh hay gặp (nếu bỏ trống AI sẽ giải theo chuẩn SGK)..."
                       className="w-full rounded-lg border border-slate-200/90 bg-white px-3 py-2 text-xs text-slate-800 leading-relaxed outline-none focus:border-[#1D4ED8] resize-y disabled:bg-[#F8FAFC]"
                     />
@@ -1030,7 +1070,7 @@ export default function AiLessonGeneratorModal({
                             {"Sửa từng bước bài giảng — " + item.questionLabel}
                           </h4>
                           <p className="text-[11px] text-slate-500 mt-0.5">
-                            Chỉnh trực tiếp công thức trên bảng hoặc lời thoại thầy Nam Minh đọc rồi bấm thu âm lại nhanh (~2 giây, không gọi lại AI).
+                            Dùng [[từ khóa]] để nhấn giọng và dấu | để ngắt nhịp trong lời thoại, sau đó bấm thu âm lại nhanh (~2 giây).
                           </p>
                         </div>
 
@@ -1102,20 +1142,38 @@ export default function AiLessonGeneratorModal({
                                 </div>
                               </div>
 
-                              <div className="space-y-1">
-                                <label className="block text-[11px] font-semibold text-slate-600">
-                                  Tiêu đề bước (boardTitle)
-                                </label>
-                                <input
-                                  type="text"
-                                  disabled={Boolean(savingStepsMode)}
-                                  value={st.boardTitle ?? ""}
-                                  onChange={(e) =>
-                                    handleUpdateDraftStep(sIdx, { boardTitle: e.target.value })
-                                  }
-                                  placeholder="VD: Bước 0: Phân tích đề bài"
-                                  className="w-full rounded-lg border border-slate-200/90 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-[#1D4ED8] disabled:bg-[#F8FAFC]"
-                                />
+                              <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+                                <div className="space-y-1">
+                                  <label className="block text-[11px] font-semibold text-slate-600">
+                                    Tiêu đề bước (boardTitle)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    disabled={Boolean(savingStepsMode)}
+                                    value={st.boardTitle ?? ""}
+                                    onChange={(e) =>
+                                      handleUpdateDraftStep(sIdx, { boardTitle: e.target.value })
+                                    }
+                                    placeholder="VD: Bước 0: Phân tích đề bài"
+                                    className="w-full rounded-lg border border-slate-200/90 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-[#1D4ED8] disabled:bg-[#F8FAFC]"
+                                  />
+                                </div>
+
+                                <div className="space-y-1">
+                                  <label className="block text-[11px] font-semibold text-slate-600">
+                                    Chú thích trực quan dưới hình vẽ (diagramNote, tùy chọn)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    disabled={Boolean(savingStepsMode)}
+                                    value={st.diagramNote ?? ""}
+                                    onChange={(e) =>
+                                      handleUpdateDraftStep(sIdx, { diagramNote: e.target.value })
+                                    }
+                                    placeholder="VD: Đường tiệm cận đứng là nét đứt thẳng đứng tại $x = -1$"
+                                    className="w-full rounded-lg border border-slate-200/90 bg-white px-3 py-1.5 text-xs text-slate-800 outline-none focus:border-[#1D4ED8] disabled:bg-[#F8FAFC]"
+                                  />
+                                </div>
                               </div>
 
                               <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
@@ -1137,7 +1195,7 @@ export default function AiLessonGeneratorModal({
 
                                 <div className="space-y-1">
                                   <label className="block text-[11px] font-semibold text-slate-600">
-                                    Lời thoại thầy đọc (Edge-TTS Nam Minh)
+                                    Lời thoại thầy đọc (Edge-TTS Nam Minh, hỗ trợ [[nhấn]] và |)
                                   </label>
                                   <textarea
                                     rows={3}
@@ -1146,7 +1204,7 @@ export default function AiLessonGeneratorModal({
                                     onChange={(e) =>
                                       handleUpdateDraftStep(sIdx, { speech: e.target.value })
                                     }
-                                    placeholder="Viết tiếng Việt tự nhiên (không để ký hiệu LaTeX thô) để thầy Nam Minh đọc mượt..."
+                                    placeholder="Viết tiếng Việt tự nhiên, dùng [[từ khóa]] để nhấn giọng và | để ngắt nhịp..."
                                     className="w-full rounded-lg border border-slate-200/90 bg-white px-3 py-2 text-xs text-slate-800 leading-relaxed outline-none focus:border-[#1D4ED8] resize-y disabled:bg-[#F8FAFC]"
                                   />
                                 </div>
