@@ -17,15 +17,20 @@ import {
   Plus,
   Trash2,
   ArrowUp,
-  ArrowDown
+  ArrowDown,
+  Minus,
+  Slash,
+  Crosshair,
+  MapPin,
+  Undo2
 } from "lucide-react";
 import { supabase as defaultSupabaseClient } from "@/lib/supabaseClient";
 import HomeworkVideoPlayer from "@/components/student/HomeworkVideoPlayer";
-import type { AiLessonStep, AiQuestionLesson } from "@/types/ai-lesson";
-
-type AiLessonStepWithNote = AiLessonStep & {
-  diagramNote?: string;
-};
+import type {
+  AiLessonStep,
+  AiQuestionLesson,
+  TeacherAnnotationItem
+} from "@/types/ai-lesson";
 
 export interface AiLessonGeneratorModalProps {
   isOpen: boolean;
@@ -50,6 +55,205 @@ interface FlatQuestionItem {
   defaultTeacherSolution: string;
   imageUrl?: string;
   aiLesson?: AiQuestionLesson;
+}
+
+/* ------------------------------------------------------------------ */
+/* Tiện ích màu sắc, bắt góc 6° & xuất canvas tạm cho Gemini Vision   */
+/* ------------------------------------------------------------------ */
+
+const ANN_COLOR_HEX: Record<TeacherAnnotationItem["color"], string> = {
+  red: "#DC2626",
+  blue: "#1D4ED8",
+  slate: "#0F172A"
+};
+
+const ANN_KIND_NAME: Record<TeacherAnnotationItem["kind"], string> = {
+  dashed_line: "Nét đứt",
+  solid_line: "Nét liền",
+  axes: "Trục Oxy",
+  pin: "Điểm"
+};
+
+const clampPct = (v: number) => Math.min(100, Math.max(0, Math.round(v * 10) / 10));
+
+/**
+ * Tự động bắt thẳng đứng hoặc nằm ngang nếu góc lệch dưới 6 độ tính theo pixel thực của ảnh.
+ */
+function snapLineOrthogonal(
+  x1Pct: number,
+  y1Pct: number,
+  x2Pct: number,
+  y2Pct: number,
+  widthPx: number,
+  heightPx: number
+): { x2: number; y2: number; snapped: "H" | "V" | null } {
+  const safeW = Math.max(1, widthPx);
+  const safeH = Math.max(1, heightPx);
+  const dxPx = ((x2Pct - x1Pct) / 100) * safeW;
+  const dyPx = ((y2Pct - y1Pct) / 100) * safeH;
+  if (Math.hypot(dxPx, dyPx) < 4) {
+    return { x2: clampPct(x2Pct), y2: clampPct(y2Pct), snapped: null };
+  }
+
+  const angleDeg = Math.abs((Math.atan2(dyPx, dxPx) * 180) / Math.PI);
+  if (angleDeg < 6 || Math.abs(180 - angleDeg) < 6) {
+    return { x2: clampPct(x2Pct), y2: clampPct(y1Pct), snapped: "H" };
+  }
+  if (Math.abs(90 - angleDeg) < 6) {
+    return { x2: clampPct(x1Pct), y2: clampPct(y2Pct), snapped: "V" };
+  }
+  return { x2: clampPct(x2Pct), y2: clampPct(y2Pct), snapped: null };
+}
+
+/**
+ * Render tạm ảnh đề gốc + các nét chú thích vector giáo viên vừa vẽ ra base64 JPEG
+ * để gửi cho Gemini Vision đọc chính xác hình (tuyệt đối KHÔNG lưu lên Storage).
+ */
+async function renderAnnotatedImageToBase64(
+  imageUrl: string,
+  annotations: TeacherAnnotationItem[]
+): Promise<string | null> {
+  if (typeof window === "undefined" || !imageUrl) return null;
+
+  return new Promise<string | null>((resolve) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+
+    const timer = setTimeout(() => resolve(null), 7000);
+
+    img.onload = () => {
+      clearTimeout(timer);
+      try {
+        const natW = img.naturalWidth || 720;
+        const natH = img.naturalHeight || 560;
+        const scale = Math.min(1, 1024 / Math.max(natW, natH));
+        const w = Math.max(240, Math.round(natW * scale));
+        const h = Math.max(180, Math.round(natH * scale));
+
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+
+        const pxX = (pct: number) => (pct / 100) * w;
+        const pxY = (pct: number) => (pct / 100) * h;
+
+        const drawLabelPill = (text: string, x: number, y: number, color: string) => {
+          if (!text) return;
+          ctx.save();
+          ctx.font = "600 13px sans-serif";
+          const metrics = ctx.measureText(text);
+          const padX = 6;
+          const boxW = metrics.width + padX * 2;
+          const boxH = 22;
+          const bx = Math.min(w - boxW - 4, Math.max(4, x > w * 0.68 ? x - boxW - 6 : x + 6));
+          const by = Math.min(h - boxH - 4, Math.max(4, y > h * 0.8 ? y - boxH - 4 : y - 10));
+
+          ctx.fillStyle = "rgba(255,255,255,0.94)";
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.5;
+          ctx.fillRect(bx, by, boxW, boxH);
+          ctx.strokeRect(bx, by, boxW, boxH);
+
+          ctx.fillStyle = color;
+          ctx.textBaseline = "middle";
+          ctx.fillText(text, bx + padX, by + boxH / 2);
+          ctx.restore();
+        };
+
+        for (const ann of annotations) {
+          const stroke = ANN_COLOR_HEX[ann.color] ?? ANN_COLOR_HEX.red;
+          ctx.save();
+          ctx.strokeStyle = stroke;
+          ctx.fillStyle = stroke;
+          ctx.lineCap = "round";
+          ctx.lineJoin = "round";
+
+          if (ann.kind === "dashed_line" || ann.kind === "solid_line") {
+            const x1 = pxX(ann.x1);
+            const y1 = pxY(ann.y1);
+            const x2 = pxX(ann.x2 ?? ann.x1);
+            const y2 = pxY(ann.y2 ?? ann.y1);
+            ctx.lineWidth = 2.8;
+            ctx.setLineDash(ann.kind === "dashed_line" ? [10, 6] : []);
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+
+            const tag = `[B${ann.stepIndex}]${ann.label ? " " + ann.label : ""}`;
+            drawLabelPill(tag, x2, y2, stroke);
+          } else if (ann.kind === "axes") {
+            const ox = pxX(ann.x1);
+            const oy = pxY(ann.y1);
+            ctx.lineWidth = 2.4;
+            ctx.setLineDash([]);
+
+            // Ox
+            ctx.beginPath();
+            ctx.moveTo(pxX(4), oy);
+            ctx.lineTo(pxX(96), oy);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(pxX(96) - 9, oy - 5);
+            ctx.lineTo(pxX(96), oy);
+            ctx.lineTo(pxX(96) - 9, oy + 5);
+            ctx.stroke();
+
+            // Oy
+            ctx.beginPath();
+            ctx.moveTo(ox, pxY(96));
+            ctx.lineTo(ox, pxY(4));
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(ox - 5, pxY(4) + 9);
+            ctx.lineTo(ox, pxY(4));
+            ctx.lineTo(ox + 5, pxY(4) + 9);
+            ctx.stroke();
+
+            ctx.font = "italic 700 15px serif";
+            ctx.fillText("x", pxX(94), Math.min(h - 6, oy + 18));
+            ctx.fillText("y", Math.min(w - 16, ox + 8), pxY(4) + 14);
+            drawLabelPill(`[B${ann.stepIndex}] ${ann.label || "O(0;0)"}`, ox, oy + 12, stroke);
+          } else if (ann.kind === "pin") {
+            const px = pxX(ann.x1);
+            const py = pxY(ann.y1);
+            ctx.beginPath();
+            ctx.arc(px, py, 5.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = "#FFFFFF";
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            const tag = `[B${ann.stepIndex}]${ann.label ? " " + ann.label : ""}`;
+            drawLabelPill(tag, px, py, stroke);
+          }
+
+          ctx.restore();
+        }
+
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.88);
+        resolve(dataUrl);
+      } catch {
+        // Trường hợp ảnh từ domain bên thứ ba không cho CORS canvas export
+        resolve(null);
+      }
+    };
+
+    img.onerror = () => {
+      clearTimeout(timer);
+      resolve(null);
+    };
+
+    img.src = imageUrl;
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -146,7 +350,9 @@ function extractOptionsFromQuestion(q: any): { key: string; textHtml: string }[]
 }
 
 function extractImageFromQuestion(q: any, mediaMap?: Record<string, string>): string | undefined {
-  const direct = String(q?.imageUrl ?? q?.image_url ?? q?.image ?? "").trim();
+  const direct = String(
+    q?.imageUrl ?? q?.image_url ?? q?.image ?? q?.ai_lesson?.diagram?.baseImageUrl ?? ""
+  ).trim();
   if (direct && SAFE_IMG_URL.test(direct)) return direct;
 
   const prompt = String(
@@ -293,8 +499,8 @@ function cloneWithUpdatedQuestionLesson(
   };
 }
 
-function reindexDraftSteps(steps: AiLessonStepWithNote[]): {
-  steps: AiLessonStepWithNote[];
+function reindexDraftSteps(steps: AiLessonStep[]): {
+  steps: AiLessonStep[];
   totalDurationMs: number;
 } {
   let cursor = 0;
@@ -311,6 +517,607 @@ function reindexDraftSteps(steps: AiLessonStepWithNote[]): {
     };
   });
   return { steps: normalized, totalDurationMs: Math.max(cursor, 3000) };
+}
+
+/* ------------------------------------------------------------------ */
+/* Công cụ vẽ chú thích vector trực tiếp trên ảnh đề gốc (Admin)       */
+/* ------------------------------------------------------------------ */
+
+function TeacherImageAnnotator({
+  imageUrl,
+  stepCount,
+  annotations,
+  onChange,
+  onAiSyncFromImage,
+  disabled,
+  syncingAi
+}: {
+  imageUrl: string;
+  stepCount: number;
+  annotations: TeacherAnnotationItem[];
+  onChange: (next: TeacherAnnotationItem[]) => void;
+  onAiSyncFromImage: () => void;
+  disabled?: boolean;
+  syncingAi?: boolean;
+}) {
+  const [tool, setTool] = useState<TeacherAnnotationItem["kind"]>("dashed_line");
+  const [drawColor, setDrawColor] = useState<TeacherAnnotationItem["color"]>("red");
+  const [drawStepIndex, setDrawStepIndex] = useState<number>(Math.min(1, Math.max(0, stepCount - 1)));
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [dragLine, setDragLine] = useState<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    snapped: "H" | "V" | null;
+  } | null>(null);
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const labelInputRef = useRef<HTMLInputElement | null>(null);
+
+  const safeStepCount = Math.max(1, stepCount);
+  useEffect(() => {
+    if (drawStepIndex >= safeStepCount) {
+      setDrawStepIndex(safeStepCount - 1);
+    }
+  }, [safeStepCount, drawStepIndex]);
+
+  const selectedAnn = useMemo(
+    () => annotations.find((a) => a.id === selectedId) ?? null,
+    [annotations, selectedId]
+  );
+
+  const getPointerPct = (e: React.PointerEvent) => {
+    const rect = stageRef.current?.getBoundingClientRect();
+    if (!rect || rect.width === 0 || rect.height === 0) {
+      return { xPct: 50, yPct: 50, width: 1, height: 1 };
+    }
+    const xPct = clampPct(((e.clientX - rect.left) / rect.width) * 100);
+    const yPct = clampPct(((e.clientY - rect.top) / rect.height) * 100);
+    return { xPct, yPct, width: rect.width, height: rect.height };
+  };
+
+  const commitNewAnnotation = (ann: TeacherAnnotationItem) => {
+    onChange([...annotations, ann]);
+    setSelectedId(ann.id);
+    setTimeout(() => labelInputRef.current?.focus(), 30);
+  };
+
+  const handlePointerDown = (e: React.PointerEvent) => {
+    if (disabled || syncingAi) return;
+    e.preventDefault();
+    const { xPct, yPct } = getPointerPct(e);
+    const id = `ann-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+    if (tool === "axes") {
+      commitNewAnnotation({
+        id,
+        stepIndex: drawStepIndex,
+        kind: "axes",
+        x1: xPct,
+        y1: yPct,
+        label: "O(0;0)",
+        color: drawColor
+      });
+      return;
+    }
+
+    if (tool === "pin") {
+      commitNewAnnotation({
+        id,
+        stepIndex: drawStepIndex,
+        kind: "pin",
+        x1: xPct,
+        y1: yPct,
+        label: "",
+        color: drawColor
+      });
+      return;
+    }
+
+    // dashed_line hoặc solid_line: kéo thả chuột
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    setDragLine({ x1: xPct, y1: yPct, x2: xPct, y2: yPct, snapped: null });
+  };
+
+  const handlePointerMove = (e: React.PointerEvent) => {
+    if (!dragLine) return;
+    const { xPct, yPct, width, height } = getPointerPct(e);
+    const snappedRes = snapLineOrthogonal(dragLine.x1, dragLine.y1, xPct, yPct, width, height);
+    setDragLine({
+      x1: dragLine.x1,
+      y1: dragLine.y1,
+      x2: snappedRes.x2,
+      y2: snappedRes.y2,
+      snapped: snappedRes.snapped
+    });
+  };
+
+  const handlePointerUp = (e: React.PointerEvent) => {
+    if (!dragLine) return;
+    try {
+      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+    } catch {}
+
+    const { xPct, yPct, width, height } = getPointerPct(e);
+    const snappedRes = snapLineOrthogonal(dragLine.x1, dragLine.y1, xPct, yPct, width, height);
+    const dist = Math.hypot(snappedRes.x2 - dragLine.x1, snappedRes.y2 - dragLine.y1);
+    const startX = dragLine.x1;
+    const startY = dragLine.y1;
+    setDragLine(null);
+
+    if (dist < 1.8) return;
+
+    const id = `ann-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    commitNewAnnotation({
+      id,
+      stepIndex: drawStepIndex,
+      kind: tool === "solid_line" ? "solid_line" : "dashed_line",
+      x1: startX,
+      y1: startY,
+      x2: snappedRes.x2,
+      y2: snappedRes.y2,
+      label: "",
+      color: drawColor
+    });
+  };
+
+  const updateAnnotation = (id: string, patch: Partial<TeacherAnnotationItem>) => {
+    onChange(annotations.map((a) => (a.id === id ? { ...a, ...patch } : a)));
+  };
+
+  const deleteAnnotation = (id: string) => {
+    onChange(annotations.filter((a) => a.id !== id));
+    if (selectedId === id) setSelectedId(null);
+  };
+
+  const handleUndoLast = () => {
+    if (annotations.length === 0) return;
+    const last = annotations[annotations.length - 1];
+    onChange(annotations.slice(0, -1));
+    if (selectedId === last.id) setSelectedId(null);
+  };
+
+  const handleClearAll = () => {
+    onChange([]);
+    setSelectedId(null);
+  };
+
+  return (
+    <div className="bg-white border border-slate-200/90 rounded-xl p-3.5 space-y-3">
+      <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+        <div>
+          <h5 className="text-xs font-bold text-slate-900">
+            Vẽ chú thích trực tiếp lên hình (Hiển thị theo từng bước)
+          </h5>
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            Tọa độ vector chuẩn hóa 0–100% (0 byte Storage). Kẻ đường lệch dưới 6 độ tự bắt thẳng ngang/dọc.
+          </p>
+        </div>
+        <span className="shrink-0 px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-[11px] font-bold text-[#1D4ED8]">
+          {annotations.length} nét
+        </span>
+      </div>
+
+      {/* Bộ chọn bước hiển thị + màu nét */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <label className="text-[11px] font-semibold text-slate-600 shrink-0">
+            Hiển thị từ:
+          </label>
+          <select
+            disabled={disabled || syncingAi}
+            value={drawStepIndex}
+            onChange={(e) => setDrawStepIndex(Number(e.target.value))}
+            className="rounded-lg border border-slate-200/90 bg-[#F8FAFC] px-2 py-1 text-xs font-semibold text-slate-800 outline-none focus:border-[#1D4ED8] cursor-pointer"
+          >
+            {Array.from({ length: safeStepCount }, (_, idx) => (
+              <option key={idx} value={idx}>
+                {"Bước " + idx}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="inline-flex items-center gap-1">
+          {(
+            [
+              { id: "red", label: "Đỏ", dot: "bg-[#DC2626]" },
+              { id: "blue", label: "Xanh", dot: "bg-[#1D4ED8]" },
+              { id: "slate", label: "Đen", dot: "bg-slate-900" }
+            ] as const
+          ).map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              disabled={disabled || syncingAi}
+              onClick={() => setDrawColor(c.id)}
+              className={
+                "inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-semibold cursor-pointer transition " +
+                (drawColor === c.id
+                  ? "bg-slate-100 border-slate-400 text-slate-900"
+                  : "bg-white border-slate-200/90 text-slate-600 hover:bg-[#F8FAFC]")
+              }
+            >
+              <span className={`w-2.5 h-2.5 rounded-full ${c.dot}`} />
+              <span>{c.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Thanh công cụ 4 nút vẽ tối giản */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+        {(
+          [
+            { id: "dashed_line", label: "Kẻ nét đứt", Icon: Minus },
+            { id: "solid_line", label: "Kẻ nét liền", Icon: Slash },
+            { id: "axes", label: "Gắn trục Oxy", Icon: Crosshair },
+            { id: "pin", label: "Chấm điểm", Icon: MapPin }
+          ] as const
+        ).map(({ id, label, Icon }) => (
+          <button
+            key={id}
+            type="button"
+            disabled={disabled || syncingAi}
+            onClick={() => setTool(id)}
+            className={
+              "px-2 py-1.5 rounded-lg border text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition disabled:opacity-50 " +
+              (tool === id
+                ? "bg-[#1D4ED8] border-[#1D4ED8] text-white"
+                : "bg-[#F8FAFC] hover:bg-white border-slate-200/90 text-slate-700")
+            }
+          >
+            <Icon className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{label}</span>
+          </button>
+        ))}
+      </div>
+
+      {/* Khung ảnh tương tác kéo thả chuột / click đặt trục & điểm */}
+      <div className="bg-[#F8FAFC] border border-slate-200/90 rounded-lg p-2 flex flex-col items-center justify-center">
+        <div
+          ref={stageRef}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          className="relative inline-block max-w-full leading-none touch-none select-none cursor-crosshair"
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={imageUrl}
+            alt="Ảnh đề gốc để vẽ chú thích"
+            draggable={false}
+            className="block max-w-full max-h-[260px] w-auto h-auto rounded border border-slate-200 bg-white select-none pointer-events-none"
+          />
+
+          {/* Lớp SVG hiển thị tất cả nét đã vẽ + nét đang kéo thả */}
+          <svg
+            viewBox="0 0 100 100"
+            preserveAspectRatio="none"
+            className="pointer-events-none absolute inset-0 w-full h-full z-10 overflow-visible"
+          >
+            {annotations.map((ann) => {
+              const stroke = ANN_COLOR_HEX[ann.color] ?? ANN_COLOR_HEX.red;
+              const isSelected = ann.id === selectedId;
+              const isActiveStep = ann.stepIndex === drawStepIndex;
+              const opacity = isSelected ? 1 : isActiveStep ? 0.95 : 0.6;
+              const strokeW = isSelected ? 2.6 : 1.9;
+
+              if (ann.kind === "dashed_line" || ann.kind === "solid_line") {
+                return (
+                  <line
+                    key={ann.id}
+                    x1={ann.x1}
+                    y1={ann.y1}
+                    x2={ann.x2 ?? ann.x1}
+                    y2={ann.y2 ?? ann.y1}
+                    stroke={stroke}
+                    strokeWidth={strokeW}
+                    strokeDasharray={ann.kind === "dashed_line" ? "6 4" : undefined}
+                    strokeLinecap="round"
+                    opacity={opacity}
+                    vectorEffect="non-scaling-stroke"
+                  />
+                );
+              }
+
+              if (ann.kind === "axes") {
+                const ox = clampPct(ann.x1);
+                const oy = clampPct(ann.y1);
+                return (
+                  <g key={ann.id} opacity={opacity}>
+                    <line
+                      x1={4}
+                      y1={oy}
+                      x2={96}
+                      y2={oy}
+                      stroke={stroke}
+                      strokeWidth={isSelected ? 2.2 : 1.7}
+                      vectorEffect="non-scaling-stroke"
+                    />
+                    <path
+                      d={`M 93.2 ${oy - 1.8} L 96.2 ${oy} L 93.2 ${oy + 1.8}`}
+                      fill="none"
+                      stroke={stroke}
+                      strokeWidth={1.6}
+                      vectorEffect="non-scaling-stroke"
+                    />
+                    <line
+                      x1={ox}
+                      y1={96}
+                      x2={ox}
+                      y2={4}
+                      stroke={stroke}
+                      strokeWidth={isSelected ? 2.2 : 1.7}
+                      vectorEffect="non-scaling-stroke"
+                    />
+                    <path
+                      d={`M ${ox - 1.8} 6.8 L ${ox} 3.8 L ${ox + 1.8} 6.8`}
+                      fill="none"
+                      stroke={stroke}
+                      strokeWidth={1.6}
+                      vectorEffect="non-scaling-stroke"
+                    />
+                  </g>
+                );
+              }
+
+              return null;
+            })}
+
+            {dragLine && (
+              <line
+                x1={dragLine.x1}
+                y1={dragLine.y1}
+                x2={dragLine.x2}
+                y2={dragLine.y2}
+                stroke={ANN_COLOR_HEX[drawColor]}
+                strokeWidth={2.2}
+                strokeDasharray={tool === "dashed_line" ? "6 4" : undefined}
+                strokeLinecap="round"
+                vectorEffect="non-scaling-stroke"
+              />
+            )}
+          </svg>
+
+          {/* Lớp điểm chấm & nhãn trên ảnh editor */}
+          <div className="pointer-events-none absolute inset-0 z-20 overflow-visible">
+            {annotations.map((ann) => {
+              const isSelected = ann.id === selectedId;
+              const hex = ANN_COLOR_HEX[ann.color] ?? ANN_COLOR_HEX.red;
+
+              if (ann.kind === "axes") {
+                return (
+                  <React.Fragment key={ann.id}>
+                    <span
+                      className="absolute font-serif italic font-bold text-[11px] bg-white/85 px-0.5 leading-none"
+                      style={{ left: "93%", top: `${Math.min(94, ann.y1 + 4)}%`, color: hex }}
+                    >
+                      x
+                    </span>
+                    <span
+                      className="absolute font-serif italic font-bold text-[11px] bg-white/85 px-0.5 leading-none"
+                      style={{ left: `${Math.min(93, ann.x1 + 2.5)}%`, top: "4%", color: hex }}
+                    >
+                      y
+                    </span>
+                    <span
+                      className="absolute -translate-x-full translate-y-1 bg-white/95 px-1 py-0.5 rounded border text-[10px] font-bold leading-none whitespace-nowrap"
+                      style={{
+                        left: `${Math.max(12, ann.x1 - 1)}%`,
+                        top: `${Math.min(90, ann.y1 + 1)}%`,
+                        borderColor: hex,
+                        color: hex
+                      }}
+                    >
+                      {`B${ann.stepIndex} • ${ann.label || "O"}`}
+                    </span>
+                  </React.Fragment>
+                );
+              }
+
+              if (ann.kind === "pin") {
+                return (
+                  <div
+                    key={ann.id}
+                    className="absolute"
+                    style={{ left: `${ann.x1}%`, top: `${ann.y1}%` }}
+                  >
+                    <span
+                      className={
+                        "block w-3 h-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white " +
+                        (isSelected ? "ring-4 ring-amber-400/50" : "")
+                      }
+                      style={{ backgroundColor: hex }}
+                    />
+                    <span
+                      className="absolute left-2 -top-2.5 bg-white/95 px-1.5 py-0.5 rounded border text-[10px] font-semibold leading-none whitespace-nowrap"
+                      style={{ borderColor: hex, color: hex }}
+                    >
+                      {`B${ann.stepIndex}${ann.label ? " • " + ann.label : ""}`}
+                    </span>
+                  </div>
+                );
+              }
+
+              const ax = ann.x2 ?? ann.x1;
+              const ay = ann.y2 ?? ann.y1;
+              return (
+                <div
+                  key={ann.id}
+                  className="absolute"
+                  style={{ left: `${ax}%`, top: `${ay}%` }}
+                >
+                  <span
+                    className={
+                      "absolute bg-white/95 px-1.5 py-0.5 rounded border text-[10px] font-semibold leading-none whitespace-nowrap " +
+                      (ax > 64 ? "right-1.5" : "left-1.5") +
+                      " " +
+                      (ay > 80 ? "bottom-1.5" : "-top-2.5")
+                    }
+                    style={{ borderColor: hex, color: hex }}
+                  >
+                    {`B${ann.stepIndex}${ann.label ? " • " + ann.label : ""}`}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="mt-1.5 w-full flex items-center justify-between text-[10.5px] text-slate-500">
+          <span>
+            {tool === "dashed_line" || tool === "solid_line"
+              ? "Giữ và kéo chuột trên ảnh để kẻ đường."
+              : tool === "axes"
+                ? "Click 1 điểm trên ảnh để đặt gốc tọa độ O(0;0)."
+                : "Click 1 điểm trên ảnh để chấm điểm chú thích."}
+          </span>
+          {dragLine?.snapped && (
+            <span className="font-semibold text-[#1D4ED8]">
+              {dragLine.snapped === "H" ? "Đã bắt thẳng ngang" : "Đã bắt thẳng dọc"}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Ô sửa nhanh nhãn / màu / bước của nét đang chọn */}
+      {selectedAnn && (
+        <div className="bg-[#F8FAFC] border border-blue-200 rounded-lg p-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-[#1D4ED8]">
+              {`Đang chỉnh: ${ANN_KIND_NAME[selectedAnn.kind]} (Bước ${selectedAnn.stepIndex})`}
+            </span>
+            <button
+              type="button"
+              onClick={() => deleteAnnotation(selectedAnn.id)}
+              className="text-[11px] font-semibold text-[#DC2626] hover:underline inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Trash2 className="w-3 h-3" />
+              <span>Xóa nét này</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5">
+            <input
+              ref={labelInputRef}
+              type="text"
+              value={selectedAnn.label ?? ""}
+              onChange={(e) => updateAnnotation(selectedAnn.id, { label: e.target.value })}
+              placeholder='Nhập nhãn (VD: TCĐ: x = -1, TCN: y = 1, (-2; 4)...)'
+              className="sm:col-span-7 rounded-md border border-slate-200/90 bg-white px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-[#1D4ED8]"
+            />
+            <select
+              value={selectedAnn.stepIndex}
+              onChange={(e) =>
+                updateAnnotation(selectedAnn.id, { stepIndex: Number(e.target.value) })
+              }
+              className="sm:col-span-3 rounded-md border border-slate-200/90 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 outline-none focus:border-[#1D4ED8]"
+            >
+              {Array.from({ length: safeStepCount }, (_, idx) => (
+                <option key={idx} value={idx}>
+                  {"Bước " + idx}
+                </option>
+              ))}
+            </select>
+            <select
+              value={selectedAnn.color}
+              onChange={(e) =>
+                updateAnnotation(selectedAnn.id, {
+                  color: e.target.value as TeacherAnnotationItem["color"]
+                })
+              }
+              className="sm:col-span-2 rounded-md border border-slate-200/90 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 outline-none focus:border-[#1D4ED8]"
+            >
+              <option value="red">Đỏ</option>
+              <option value="blue">Xanh</option>
+              <option value="slate">Đen</option>
+            </select>
+          </div>
+        </div>
+      )}
+
+      {/* Danh sách chip các nét đã đặt + nút Xóa nét cuối / Xóa tất cả */}
+      <div className="space-y-2">
+        {annotations.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+            {annotations.map((ann) => {
+              const isSelected = ann.id === selectedId;
+              return (
+                <button
+                  key={ann.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedId(ann.id);
+                    setDrawStepIndex(ann.stepIndex);
+                  }}
+                  className={
+                    "inline-flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer transition " +
+                    (isSelected
+                      ? "bg-blue-50 border-[#1D4ED8] text-[#1D4ED8]"
+                      : "bg-[#F8FAFC] border-slate-200/90 text-slate-700 hover:bg-white")
+                  }
+                >
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: ANN_COLOR_HEX[ann.color] }}
+                  />
+                  <span className="font-bold">{"B" + ann.stepIndex}</span>
+                  <span className="truncate max-w-[120px]">
+                    {ann.label || ANN_KIND_NAME[ann.kind]}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={disabled || syncingAi || annotations.length === 0}
+              onClick={handleUndoLast}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200/90 bg-white hover:bg-[#F8FAFC] text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              <span>Xóa nét cuối</span>
+            </button>
+            <button
+              type="button"
+              disabled={disabled || syncingAi || annotations.length === 0}
+              onClick={handleClearAll}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200/90 bg-white hover:bg-red-50 text-[11px] font-semibold text-[#DC2626] inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Xóa tất cả</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Nút gửi ảnh canvas tạm cho Gemini Vision viết lại kịch bản khớp 100% */}
+        <button
+          type="button"
+          disabled={disabled || syncingAi || annotations.length === 0}
+          onClick={onAiSyncFromImage}
+          className="w-full py-2 px-3 rounded-lg bg-[#1D4ED8] hover:bg-blue-800 disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
+        >
+          {syncingAi ? (
+            <>
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <span>AI đang đọc hình thầy vẽ &amp; cập nhật kịch bản...</span>
+            </>
+          ) : (
+            <>
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>AI cập nhật kịch bản theo hình thầy vừa vẽ</span>
+            </>
+          )}
+        </button>
+      </div>
+    </div>
+  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -335,10 +1142,13 @@ export default function AiLessonGeneratorModal({
   const [previewKey, setPreviewKey] = useState<string | null>(null);
   const [errorMap, setErrorMap] = useState<Record<string, string>>({});
 
-  // State cho Trình Sửa Từng Bước (Step Editor)
+  // State cho Trình Sửa Từng Bước (Step Editor) & Nét vẽ chú thích vector trên ảnh
   const [editingKey, setEditingKey] = useState<string | null>(null);
-  const [draftSteps, setDraftSteps] = useState<AiLessonStepWithNote[]>([]);
-  const [savingStepsMode, setSavingStepsMode] = useState<null | "text_only" | "tts_only">(null);
+  const [draftSteps, setDraftSteps] = useState<AiLessonStep[]>([]);
+  const [draftAnnotations, setDraftAnnotations] = useState<TeacherAnnotationItem[]>([]);
+  const [savingStepsMode, setSavingStepsMode] = useState<
+    null | "text_only" | "tts_only" | "ai_sync_image"
+  >(null);
 
   const [batchProgress, setBatchProgress] = useState<{
     running: boolean;
@@ -390,6 +1200,7 @@ export default function AiLessonGeneratorModal({
     setPreviewKey(null);
     setEditingKey(null);
     setDraftSteps([]);
+    setDraftAnnotations([]);
     setSavingStepsMode(null);
     setErrorMap({});
     setStatusFilter("all");
@@ -448,6 +1259,8 @@ export default function AiLessonGeneratorModal({
       });
 
       const teacherSolution = (teacherNotesMap[item.key] ?? item.defaultTeacherSolution ?? "").trim();
+      const preservedAnnotations =
+        editingKey === item.key ? draftAnnotations : item.aiLesson?.annotations;
 
       try {
         const res = await fetch("/api/admin/generate-ai-lesson", {
@@ -464,6 +1277,10 @@ export default function AiLessonGeneratorModal({
             correctAnswer: item.correctAnswer || undefined,
             teacherSolution: teacherSolution || undefined,
             imageUrl: item.imageUrl,
+            annotations:
+              preservedAnnotations && preservedAnnotations.length > 0
+                ? preservedAnnotations
+                : undefined,
             voiceName: "vi-VN-NamMinhNeural"
           })
         });
@@ -484,7 +1301,8 @@ export default function AiLessonGeneratorModal({
         workingExamRef.current = nextExam;
         setWorkingExam(nextExam);
         if (editingKey === item.key) {
-          setDraftSteps((lesson.steps as AiLessonStepWithNote[]).map((s) => ({ ...s })));
+          setDraftSteps(lesson.steps.map((s) => ({ ...s })));
+          setDraftAnnotations((lesson.annotations || []).map((a) => ({ ...a })));
         }
 
         await persistExamToSupabase(nextExam);
@@ -501,7 +1319,7 @@ export default function AiLessonGeneratorModal({
         setGeneratingKey(null);
       }
     },
-    [teacherNotesMap, persistExamToSupabase, onExamUpdated, editingKey]
+    [teacherNotesMap, persistExamToSupabase, onExamUpdated, editingKey, draftAnnotations]
   );
 
   const handleSingleGenerateClick = async (item: FlatQuestionItem) => {
@@ -520,7 +1338,7 @@ export default function AiLessonGeneratorModal({
   };
 
   /* ---------------------------------------------------------------- */
-  /* Các thao tác của Trình Sửa Từng Bước (Step Editor)               */
+  /* Các thao tác của Trình Sửa Từng Bước (Step Editor + Vector Draw) */
   /* ---------------------------------------------------------------- */
 
   const handleToggleStepEditor = (item: FlatQuestionItem) => {
@@ -528,21 +1346,27 @@ export default function AiLessonGeneratorModal({
     if (editingKey === item.key) {
       setEditingKey(null);
       setDraftSteps([]);
+      setDraftAnnotations([]);
       return;
     }
     setEditingKey(item.key);
     setDraftSteps(
-      (item.aiLesson.steps as AiLessonStepWithNote[]).map((st) => ({
+      item.aiLesson.steps.map((st) => ({
         ...st,
+        promptHighlights: st.promptHighlights ? [...st.promptHighlights] : undefined,
+        imagePins: st.imagePins ? st.imagePins.map((p) => ({ ...p })) : undefined,
         penAction: st.penAction ? { ...st.penAction } : undefined,
         highlightDiagramIds: st.highlightDiagramIds ? [...st.highlightDiagramIds] : undefined
       }))
     );
+    setDraftAnnotations((item.aiLesson.annotations || []).map((a) => ({ ...a })));
   };
 
   const handleUpdateDraftStep = (
     idx: number,
-    patch: Partial<Pick<AiLessonStepWithNote, "boardTitle" | "boardLatex" | "speech" | "diagramNote">>
+    patch: Partial<
+      Pick<AiLessonStep, "boardTitle" | "boardLatex" | "speech" | "diagramNote" | "promptHighlights">
+    >
   ) => {
     setDraftSteps((prev) => prev.map((st, i) => (i === idx ? { ...st, ...patch } : st)));
   };
@@ -571,6 +1395,12 @@ export default function AiLessonGeneratorModal({
       if (prev.length <= 1) return prev;
       return prev.filter((_, i) => i !== idx).map((st, i) => ({ ...st, stepIndex: i }));
     });
+    setDraftAnnotations((prev) =>
+      prev.map((a) => ({
+        ...a,
+        stepIndex: a.stepIndex > idx ? a.stepIndex - 1 : Math.min(a.stepIndex, Math.max(0, draftSteps.length - 2))
+      }))
+    );
   };
 
   const handleMoveDraftStep = (idx: number, dir: -1 | 1) => {
@@ -610,6 +1440,7 @@ export default function AiLessonGeneratorModal({
     const preparedLesson: AiQuestionLesson = {
       ...item.aiLesson,
       teacherSolution: teacherSolution || undefined,
+      annotations: draftAnnotations.length > 0 ? draftAnnotations : undefined,
       steps: reindexedSteps,
       totalDurationMs,
       updatedAt: new Date().toISOString()
@@ -629,6 +1460,7 @@ export default function AiLessonGeneratorModal({
             questionNumber: item.questionNumber,
             questionLabel: item.questionLabel,
             voiceName: item.aiLesson.voiceName || "vi-VN-NamMinhNeural",
+            annotations: draftAnnotations.length > 0 ? draftAnnotations : undefined,
             existingLesson: preparedLesson
           })
         });
@@ -649,7 +1481,8 @@ export default function AiLessonGeneratorModal({
 
       workingExamRef.current = nextExam;
       setWorkingExam(nextExam);
-      setDraftSteps((finalLesson.steps as AiLessonStepWithNote[]).map((s) => ({ ...s })));
+      setDraftSteps(finalLesson.steps.map((s) => ({ ...s })));
+      setDraftAnnotations((finalLesson.annotations || []).map((a) => ({ ...a })));
 
       await persistExamToSupabase(nextExam);
       if (onExamUpdated) {
@@ -659,13 +1492,102 @@ export default function AiLessonGeneratorModal({
       if (showToast) {
         showToast(
           saveMode === "tts_only"
-            ? `Đã lưu và thu âm lại MP3 (giọng Nam Minh) cho ${item.questionLabel}.`
-            : `Đã lưu thay đổi nội dung chữ & công thức cho ${item.questionLabel}.`,
+            ? `Đã lưu nét vẽ & thu âm lại MP3 cho ${item.questionLabel}.`
+            : `Đã lưu thay đổi nội dung & nét chú thích cho ${item.questionLabel}.`,
           "success"
         );
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Không thể lưu chỉnh sửa bài giảng.";
+      setErrorMap((prev) => ({ ...prev, [item.key]: msg }));
+      if (showToast) {
+        showToast(msg, "error");
+      }
+    } finally {
+      setSavingStepsMode(null);
+    }
+  };
+
+  /**
+   * Render ảnh đề gốc + các nét vector giáo viên vẽ ra canvas base64 tạm thời (không lưu Storage)
+   * và gửi Gemini Vision viết lại kịch bản + thu âm khớp 100% với hình vừa vẽ.
+   */
+  const handleAiSyncFromAnnotations = async (item: FlatQuestionItem, activeImageUrl: string) => {
+    if (!workingExamRef.current || draftAnnotations.length === 0) return;
+    if (batchProgress.running || generatingKey || savingStepsMode) return;
+
+    setSavingStepsMode("ai_sync_image");
+    setErrorMap((prev) => {
+      const next = { ...prev };
+      delete next[item.key];
+      return next;
+    });
+
+    const teacherSolution = (
+      teacherNotesMap[item.key] ??
+      item.aiLesson?.teacherSolution ??
+      item.defaultTeacherSolution ??
+      ""
+    ).trim();
+
+    try {
+      const annotatedImageBase64 = await renderAnnotatedImageToBase64(
+        activeImageUrl,
+        draftAnnotations
+      );
+
+      const res = await fetch("/api/admin/generate-ai-lesson", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "full",
+          examId: String(workingExamRef.current.id),
+          questionId: item.questionId,
+          questionNumber: item.questionNumber,
+          questionLabel: item.questionLabel,
+          promptHtml: item.promptHtml,
+          options: item.options,
+          correctAnswer: item.correctAnswer || undefined,
+          teacherSolution: teacherSolution || undefined,
+          imageUrl: activeImageUrl,
+          annotatedImageBase64: annotatedImageBase64 || undefined,
+          annotations: draftAnnotations,
+          voiceName: item.aiLesson?.voiceName || "vi-VN-NamMinhNeural"
+        })
+      });
+
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok || !payload?.success || !payload?.lesson) {
+        throw new Error(payload?.error || `AI cập nhật kịch bản thất bại (${res.status})`);
+      }
+
+      const lesson = payload.lesson as AiQuestionLesson;
+      const nextExam = cloneWithUpdatedQuestionLesson(
+        workingExamRef.current,
+        item,
+        lesson,
+        teacherSolution
+      );
+
+      workingExamRef.current = nextExam;
+      setWorkingExam(nextExam);
+      setDraftSteps(lesson.steps.map((s) => ({ ...s })));
+      setDraftAnnotations((lesson.annotations || draftAnnotations).map((a) => ({ ...a })));
+
+      await persistExamToSupabase(nextExam);
+      if (onExamUpdated) {
+        await onExamUpdated(nextExam);
+      }
+
+      if (showToast) {
+        showToast(
+          `AI đã cập nhật kịch bản và thu âm khớp theo hình vẽ của thầy cho ${item.questionLabel}.`,
+          "success"
+        );
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Không thể đồng bộ kịch bản theo hình vẽ.";
       setErrorMap((prev) => ({ ...prev, [item.key]: msg }));
       if (showToast) {
         showToast(msg, "error");
@@ -701,7 +1623,7 @@ export default function AiLessonGeneratorModal({
         running: true,
         current: i + 1,
         total: queue.length,
-        message: `Đang tạo ${item.questionLabel} (${i + 1}/${queue.length}): Biên kịch & thu âm giọng Nam Minh...`
+        message: `Đang tạo ${item.questionLabel} (${i + 1}/${queue.length}): Biên kịch & thu âm MP3...`
       });
 
       const ok = await generateSingleQuestion(item);
@@ -762,7 +1684,7 @@ export default function AiLessonGeneratorModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="bg-[#F1F5F9] rounded-2xl w-full max-w-5xl max-h-[92vh] border border-slate-200/90 flex flex-col overflow-hidden text-left font-sans"
+        className="bg-[#F1F5F9] rounded-2xl w-full max-w-6xl max-h-[92vh] border border-slate-200/90 flex flex-col overflow-hidden text-left font-sans"
       >
         {/* HEADER */}
         <div className="bg-white px-5 py-4 border-b border-slate-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
@@ -777,7 +1699,7 @@ export default function AiLessonGeneratorModal({
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-1">
-              Giọng đọc Nam Minh SSML biểu cảm (tốc độ +16%, nhấn [[từ khóa]], ngắt |) kết hợp sửa từng bước và thu âm lại nhanh.
+              Ưu tiên giọng clone giáo viên (ElevenLabs, tự động dự phòng Edge-TTS Nam Minh) kèm bảng vẽ chú thích vector trực tiếp trên ảnh gốc.
             </p>
           </div>
 
@@ -900,6 +1822,9 @@ export default function AiLessonGeneratorModal({
               const durationSec = item.aiLesson
                 ? Math.round(item.aiLesson.totalDurationMs / 1000)
                 : 0;
+              const activeImageUrl =
+                item.imageUrl || item.aiLesson?.diagram?.baseImageUrl || undefined;
+              const savedAnnotationsCount = item.aiLesson?.annotations?.length ?? 0;
 
               return (
                 <div
@@ -933,6 +1858,9 @@ export default function AiLessonGeneratorModal({
                               item.aiLesson.steps.length +
                               " bước" +
                               (item.aiLesson.audioUrl ? " • Có MP3" : " • Văn bản") +
+                              (savedAnnotationsCount > 0
+                                ? ` • ${savedAnnotationsCount} nét vẽ`
+                                : "") +
                               ")"}
                           </span>
                         </span>
@@ -958,7 +1886,13 @@ export default function AiLessonGeneratorModal({
                             }
                           >
                             <Edit3 className="w-3.5 h-3.5" />
-                            <span>{isEditingSteps ? "Đóng sửa bước" : "Sửa từng bước"}</span>
+                            <span>
+                              {isEditingSteps
+                                ? "Đóng sửa bước"
+                                : activeImageUrl
+                                  ? "Sửa bước & Vẽ hình"
+                                  : "Sửa từng bước"}
+                            </span>
                           </button>
 
                           <button
@@ -1061,7 +1995,7 @@ export default function AiLessonGeneratorModal({
                     />
                   </div>
 
-                  {/* TRÌNH SỬA TỪNG BƯỚC (STEP EDITOR) */}
+                  {/* TRÌNH SỬA TỪNG BƯỚC (STEP EDITOR) + BẢNG VẼ CHÚ THÍCH VECTOR TRÊN ẢNH GỐC */}
                   {isEditingSteps && item.aiLesson && (
                     <div className="bg-[#F8FAFC] border border-slate-200/90 rounded-xl p-4 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200/80">
@@ -1070,7 +2004,7 @@ export default function AiLessonGeneratorModal({
                             {"Sửa từng bước bài giảng — " + item.questionLabel}
                           </h4>
                           <p className="text-[11px] text-slate-500 mt-0.5">
-                            Dùng [[từ khóa]] để nhấn giọng và dấu | để ngắt nhịp trong lời thoại, sau đó bấm thu âm lại nhanh (~2 giây).
+                            Chỉnh trực tiếp lời giải, lời thoại tự nhiên (không cần ký hiệu đặc biệt) và vẽ chú thích vector lên ảnh gốc.
                           </p>
                         </div>
 
@@ -1085,83 +2019,156 @@ export default function AiLessonGeneratorModal({
                         </button>
                       </div>
 
-                      <div className="space-y-2.5">
-                        {draftSteps.map((st, sIdx) => {
-                          const stepSec = Math.max(
-                            0,
-                            Math.round(((st.endMs || 0) - (st.startMs || 0)) / 100) / 10
-                          );
+                      <div
+                        className={
+                          activeImageUrl
+                            ? "grid grid-cols-1 xl:grid-cols-12 gap-4 items-start"
+                            : "space-y-2.5"
+                        }
+                      >
+                        {/* CỘT DANH SÁCH BƯỚC */}
+                        <div className={activeImageUrl ? "xl:col-span-7 space-y-2.5" : "space-y-2.5"}>
+                          {draftSteps.map((st, sIdx) => {
+                            const stepSec = Math.max(
+                              0,
+                              Math.round(((st.endMs || 0) - (st.startMs || 0)) / 100) / 10
+                            );
+                            const stepAnnsCount = draftAnnotations.filter(
+                              (a) => a.stepIndex === sIdx
+                            ).length;
 
-                          return (
-                            <div
-                              key={`${item.key}-draft-${sIdx}`}
-                              className="bg-white border border-slate-200/90 rounded-lg p-3.5 space-y-2.5"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="flex items-center gap-2">
-                                  <span className="px-2 py-0.5 rounded bg-blue-50 text-[#1D4ED8] border border-blue-200 text-[11px] font-bold">
-                                    {"Bước " + sIdx}
-                                  </span>
-                                  {stepSec > 0 && (
-                                    <span className="text-[11px] text-slate-400 tabular-nums">
-                                      {stepSec.toFixed(1) + "s"}
+                            return (
+                              <div
+                                key={`${item.key}-draft-${sIdx}`}
+                                className="bg-white border border-slate-200/90 rounded-lg p-3.5 space-y-2.5"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="px-2 py-0.5 rounded bg-blue-50 text-[#1D4ED8] border border-blue-200 text-[11px] font-bold">
+                                      {"Bước " + sIdx}
                                     </span>
-                                  )}
+                                    {stepSec > 0 && (
+                                      <span className="text-[11px] text-slate-400 tabular-nums">
+                                        {stepSec.toFixed(1) + "s"}
+                                      </span>
+                                    )}
+                                    {stepAnnsCount > 0 && (
+                                      <span className="px-1.5 py-0.5 rounded bg-[#F8FAFC] border border-slate-200 text-[10px] font-semibold text-slate-600">
+                                        {stepAnnsCount + " nét vẽ trên hình"}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={sIdx === 0 || Boolean(savingStepsMode)}
+                                      onClick={() => handleMoveDraftStep(sIdx, -1)}
+                                      className="p-1.5 rounded-md border border-slate-200/90 bg-white hover:bg-[#F8FAFC] text-slate-600 disabled:opacity-35 cursor-pointer"
+                                      title="Đưa lên trên"
+                                    >
+                                      <ArrowUp className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        sIdx === draftSteps.length - 1 || Boolean(savingStepsMode)
+                                      }
+                                      onClick={() => handleMoveDraftStep(sIdx, 1)}
+                                      className="p-1.5 rounded-md border border-slate-200/90 bg-white hover:bg-[#F8FAFC] text-slate-600 disabled:opacity-35 cursor-pointer"
+                                      title="Đưa xuống dưới"
+                                    >
+                                      <ArrowDown className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={draftSteps.length <= 1 || Boolean(savingStepsMode)}
+                                      onClick={() => handleDeleteDraftStep(sIdx)}
+                                      className="p-1.5 rounded-md border border-slate-200/90 bg-white hover:bg-red-50 text-slate-500 hover:text-[#DC2626] disabled:opacity-35 cursor-pointer"
+                                      title="Xóa bước này"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
                                 </div>
 
-                                <div className="flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    disabled={sIdx === 0 || Boolean(savingStepsMode)}
-                                    onClick={() => handleMoveDraftStep(sIdx, -1)}
-                                    className="p-1.5 rounded-md border border-slate-200/90 bg-white hover:bg-[#F8FAFC] text-slate-600 disabled:opacity-35 cursor-pointer"
-                                    title="Đưa lên trên"
-                                  >
-                                    <ArrowUp className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={
-                                      sIdx === draftSteps.length - 1 || Boolean(savingStepsMode)
-                                    }
-                                    onClick={() => handleMoveDraftStep(sIdx, 1)}
-                                    className="p-1.5 rounded-md border border-slate-200/90 bg-white hover:bg-[#F8FAFC] text-slate-600 disabled:opacity-35 cursor-pointer"
-                                    title="Đưa xuống dưới"
-                                  >
-                                    <ArrowDown className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={draftSteps.length <= 1 || Boolean(savingStepsMode)}
-                                    onClick={() => handleDeleteDraftStep(sIdx)}
-                                    className="p-1.5 rounded-md border border-slate-200/90 bg-white hover:bg-red-50 text-slate-500 hover:text-[#DC2626] disabled:opacity-35 cursor-pointer"
-                                    title="Xóa bước này"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </div>
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                                  <div className="space-y-1">
+                                    <label className="block text-[11px] font-semibold text-slate-600">
+                                      Tiêu đề bước (boardTitle)
+                                    </label>
+                                    <input
+                                      type="text"
+                                      disabled={Boolean(savingStepsMode)}
+                                      value={st.boardTitle ?? ""}
+                                      onChange={(e) =>
+                                        handleUpdateDraftStep(sIdx, { boardTitle: e.target.value })
+                                      }
+                                      placeholder="VD: Bước 0: Phân tích giả thiết"
+                                      className="w-full rounded-lg border border-slate-200/90 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-[#1D4ED8] disabled:bg-[#F8FAFC]"
+                                    />
+                                  </div>
 
-                              <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+                                  <div className="space-y-1">
+                                    <label className="block text-[11px] font-semibold text-slate-600">
+                                      Từ khóa gạch chân trên đề (ngăn bằng dấu ;)
+                                    </label>
+                                    <input
+                                      type="text"
+                                      disabled={Boolean(savingStepsMode)}
+                                      value={(st.promptHighlights || []).join("; ")}
+                                      onChange={(e) => {
+                                        const parts = e.target.value
+                                          .split(";")
+                                          .map((x) => x.trim())
+                                          .filter(Boolean);
+                                        handleUpdateDraftStep(sIdx, {
+                                          promptHighlights: parts.length > 0 ? parts : undefined
+                                        });
+                                      }}
+                                      placeholder="VD: giá trị cực tiểu; $SA = 2a$"
+                                      className="w-full rounded-lg border border-slate-200/90 bg-white px-3 py-1.5 text-xs text-slate-800 outline-none focus:border-[#1D4ED8] disabled:bg-[#F8FAFC]"
+                                    />
+                                  </div>
+                                </div>
+
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                                  <div className="space-y-1">
+                                    <label className="block text-[11px] font-semibold text-slate-600">
+                                      Công thức &amp; Lời giải trên bảng (KaTeX $...$)
+                                    </label>
+                                    <textarea
+                                      rows={3}
+                                      disabled={Boolean(savingStepsMode)}
+                                      value={st.boardLatex ?? ""}
+                                      onChange={(e) =>
+                                        handleUpdateDraftStep(sIdx, { boardLatex: e.target.value })
+                                      }
+                                      placeholder="Nhập nội dung và công thức KaTeX ($...$, $$...$$)..."
+                                      className="w-full rounded-lg border border-slate-200/90 bg-white px-3 py-2 text-xs font-mono text-slate-800 leading-relaxed outline-none focus:border-[#1D4ED8] resize-y disabled:bg-[#F8FAFC]"
+                                    />
+                                  </div>
+
+                                  <div className="space-y-1">
+                                    <label className="block text-[11px] font-semibold text-slate-600">
+                                      Lời thoại thầy đọc (ElevenLabs / Edge-TTS)
+                                    </label>
+                                    <textarea
+                                      rows={3}
+                                      disabled={Boolean(savingStepsMode)}
+                                      value={st.speech ?? ""}
+                                      onChange={(e) =>
+                                        handleUpdateDraftStep(sIdx, { speech: e.target.value })
+                                      }
+                                      placeholder="Viết tiếng Việt tự nhiên, dùng dấu phẩy và dấu chấm để ngắt nhịp..."
+                                      className="w-full rounded-lg border border-slate-200/90 bg-white px-3 py-2 text-xs text-slate-800 leading-relaxed outline-none focus:border-[#1D4ED8] resize-y disabled:bg-[#F8FAFC]"
+                                    />
+                                  </div>
+                                </div>
+
                                 <div className="space-y-1">
                                   <label className="block text-[11px] font-semibold text-slate-600">
-                                    Tiêu đề bước (boardTitle)
-                                  </label>
-                                  <input
-                                    type="text"
-                                    disabled={Boolean(savingStepsMode)}
-                                    value={st.boardTitle ?? ""}
-                                    onChange={(e) =>
-                                      handleUpdateDraftStep(sIdx, { boardTitle: e.target.value })
-                                    }
-                                    placeholder="VD: Bước 0: Phân tích đề bài"
-                                    className="w-full rounded-lg border border-slate-200/90 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-[#1D4ED8] disabled:bg-[#F8FAFC]"
-                                  />
-                                </div>
-
-                                <div className="space-y-1">
-                                  <label className="block text-[11px] font-semibold text-slate-600">
-                                    Chú thích trực quan dưới hình vẽ (diagramNote, tùy chọn)
+                                    Chú thích ngắn dưới hình vẽ (diagramNote, tùy chọn)
                                   </label>
                                   <input
                                     type="text"
@@ -1170,48 +2177,31 @@ export default function AiLessonGeneratorModal({
                                     onChange={(e) =>
                                       handleUpdateDraftStep(sIdx, { diagramNote: e.target.value })
                                     }
-                                    placeholder="VD: Đường tiệm cận đứng là nét đứt thẳng đứng tại $x = -1$"
+                                    placeholder="VD: Đường tiệm cận đứng là nét đứt tại $x = -1$"
                                     className="w-full rounded-lg border border-slate-200/90 bg-white px-3 py-1.5 text-xs text-slate-800 outline-none focus:border-[#1D4ED8] disabled:bg-[#F8FAFC]"
                                   />
                                 </div>
                               </div>
+                            );
+                          })}
+                        </div>
 
-                              <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
-                                <div className="space-y-1">
-                                  <label className="block text-[11px] font-semibold text-slate-600">
-                                    Công thức &amp; Lời giải trên bảng (KaTeX $...$)
-                                  </label>
-                                  <textarea
-                                    rows={3}
-                                    disabled={Boolean(savingStepsMode)}
-                                    value={st.boardLatex ?? ""}
-                                    onChange={(e) =>
-                                      handleUpdateDraftStep(sIdx, { boardLatex: e.target.value })
-                                    }
-                                    placeholder="Nhập nội dung và công thức KaTeX ($...$, $$...$$)..."
-                                    className="w-full rounded-lg border border-slate-200/90 bg-white px-3 py-2 text-xs font-mono text-slate-800 leading-relaxed outline-none focus:border-[#1D4ED8] resize-y disabled:bg-[#F8FAFC]"
-                                  />
-                                </div>
-
-                                <div className="space-y-1">
-                                  <label className="block text-[11px] font-semibold text-slate-600">
-                                    Lời thoại thầy đọc (Edge-TTS Nam Minh, hỗ trợ [[nhấn]] và |)
-                                  </label>
-                                  <textarea
-                                    rows={3}
-                                    disabled={Boolean(savingStepsMode)}
-                                    value={st.speech ?? ""}
-                                    onChange={(e) =>
-                                      handleUpdateDraftStep(sIdx, { speech: e.target.value })
-                                    }
-                                    placeholder="Viết tiếng Việt tự nhiên, dùng [[từ khóa]] để nhấn giọng và | để ngắt nhịp..."
-                                    className="w-full rounded-lg border border-slate-200/90 bg-white px-3 py-2 text-xs text-slate-800 leading-relaxed outline-none focus:border-[#1D4ED8] resize-y disabled:bg-[#F8FAFC]"
-                                  />
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
+                        {/* CỘT PHẢI: CÔNG CỤ VẼ CHÚ THÍCH VECTOR TRỰC TIẾP TRÊN ẢNH ĐỀ GỐC */}
+                        {activeImageUrl && (
+                          <div className="xl:col-span-5 xl:sticky xl:top-2">
+                            <TeacherImageAnnotator
+                              imageUrl={activeImageUrl}
+                              stepCount={draftSteps.length}
+                              annotations={draftAnnotations}
+                              onChange={setDraftAnnotations}
+                              onAiSyncFromImage={() =>
+                                handleAiSyncFromAnnotations(item, activeImageUrl)
+                              }
+                              disabled={Boolean(savingStepsMode) || isGenerating}
+                              syncingAi={savingStepsMode === "ai_sync_image"}
+                            />
+                          </div>
+                        )}
                       </div>
 
                       <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center justify-end gap-2">
@@ -1221,6 +2211,7 @@ export default function AiLessonGeneratorModal({
                           onClick={() => {
                             setEditingKey(null);
                             setDraftSteps([]);
+                            setDraftAnnotations([]);
                           }}
                           className="px-3 py-2 rounded-lg border border-slate-200/90 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 cursor-pointer disabled:opacity-50"
                         >
@@ -1238,7 +2229,7 @@ export default function AiLessonGeneratorModal({
                           ) : (
                             <Save className="w-3.5 h-3.5 text-[#1D4ED8]" />
                           )}
-                          <span>Lưu thay đổi (Chỉ cập nhật chữ)</span>
+                          <span>Lưu thay đổi (Chữ &amp; Nét vẽ)</span>
                         </button>
 
                         <button
@@ -1274,7 +2265,15 @@ export default function AiLessonGeneratorModal({
                     <div className="pt-2 border-t border-slate-100">
                       <HomeworkVideoPlayer
                         examTitle={workingExam.title}
-                        lessons={[item.aiLesson]}
+                        lessons={[
+                          isEditingSteps
+                            ? {
+                                ...item.aiLesson,
+                                annotations:
+                                  draftAnnotations.length > 0 ? draftAnnotations : undefined
+                              }
+                            : item.aiLesson
+                        ]}
                         mediaMap={mediaMap}
                       />
                     </div>
