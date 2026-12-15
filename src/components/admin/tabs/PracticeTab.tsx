@@ -17,7 +17,8 @@ import {
   RefreshCw,
   X,
   FilePlus2,
-  FileText
+  FileText,
+  PenTool
 } from "lucide-react";
 import { supabase as defaultSupabaseClient } from "@/lib/supabaseClient";
 import {
@@ -27,6 +28,7 @@ import {
 } from "@/lib/omrEngine";
 import { AdminBulkOMRScannerModal } from "@/components/admin/paper/AdminBulkOMRScannerModal";
 import { AzotaExamConfigModal } from "@/app/admin/AzotaExamConfigModal";
+import AiLessonGeneratorModal from "@/components/admin/modals/AiLessonGeneratorModal";
 
 export const PRACTICE_CATEGORIES = [
   "Tất cả danh mục",
@@ -44,6 +46,34 @@ interface ExamAttachmentItem {
   id: string;
   title: string;
   url: string;
+}
+
+function countAiLessonsInExam(exam: any): number {
+  let raw: any = exam?.data ?? exam?.sections ?? exam?.questions;
+  if (typeof raw === "string") {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      raw = [];
+    }
+  }
+  if (!Array.isArray(raw) || raw.length === 0) return 0;
+
+  let count = 0;
+  const hasLesson = (q: any) =>
+    Boolean(q?.ai_lesson && Array.isArray(q.ai_lesson.steps) && q.ai_lesson.steps.length > 0);
+
+  raw.forEach((item: any) => {
+    if (Array.isArray(item?.questions)) {
+      item.questions.forEach((q: any) => {
+        if (hasLesson(q)) count += 1;
+      });
+    } else if (hasLesson(item)) {
+      count += 1;
+    }
+  });
+
+  return count;
 }
 
 function parseExamAttachments(exam: any): ExamAttachmentItem[] {
@@ -464,6 +494,9 @@ export default function PracticeTab({
   const [loadingSingleExamId, setLoadingSingleExamId] = useState<string | null>(null);
   const isFetchingRef = useRef<boolean>(false);
 
+  // MODAL QUẢN LÝ & TẠO BÀI GIẢNG BẢNG TRẮNG AI
+  const [aiLessonModalExam, setAiLessonModalExam] = useState<any | null>(null);
+
   const [hsaAppendModalState, setHsaAppendModalState] = useState<{
     isOpen: boolean;
     targetExam: any | null;
@@ -856,7 +889,6 @@ export default function PracticeTab({
 
       setLoadingSingleExamId(targetId);
       try {
-        // 1. NGUỒN BTVN BUỔI HỌC -> tải từ bảng `homeworks` theo ID (fallback `lessons.homework_files`)
         if (sourceType === "homework") {
           const { data: hwFull, error: hwErr } = await effectiveSupabase
             .from("homeworks")
@@ -904,7 +936,6 @@ export default function PracticeTab({
           return exam;
         }
 
-        // 2. NGUỒN ĐỀ KIỂM TRA (TEST) -> tải từ `lessons.test_quizzes` theo `lessonId` (fallback `homeworks` / `curriculum_data`)
         if (sourceType === "test") {
           let resolvedTest: any = null;
 
@@ -966,7 +997,6 @@ export default function PracticeTab({
           return exam;
         }
 
-        // 3. NGUỒN ĐỀ LUYỆN THI (`practice_exams`)
         const { data: fullRow, error } = await effectiveSupabase
           .from("practice_exams")
           .select(
@@ -1018,7 +1048,6 @@ export default function PracticeTab({
     return internalChapters;
   }, [propChapters, internalChapters]);
 
-  // NGUỒN 1 (MẶC ĐỊNH): KHO ĐỀ LUYỆN THI (`practice_exams`)
   const effectiveExams = useMemo(() => {
     const unifiedMap = new Map<string, any>();
 
@@ -1065,7 +1094,6 @@ export default function PracticeTab({
     });
   }, [propPracticeExams, internalExams, deletedExamIds]);
 
-  // NGUỒN 2: BÀI TẬP VỀ NHÀ (BTVN) TRẮC NGHIỆM CỦA CÁC BUỔI HỌC (CHỈ ĐỌC TỪ `effectiveChapters`)
   const courseHomeworkExams = useMemo(() => {
     const list: any[] = [];
     const seenIds = new Set<string>();
@@ -1101,7 +1129,6 @@ export default function PracticeTab({
     return list.sort((a, b) => extractExamTimestampScore(b) - extractExamTimestampScore(a));
   }, [effectiveChapters]);
 
-  // NGUỒN 3: ĐỀ KIỂM TRA ĐỊNH KỲ (TEST) CỦA CÁC BUỔI HỌC (CHỈ ĐỌC TỪ `effectiveChapters`)
   const courseTestExams = useMemo(() => {
     const list: any[] = [];
     const seenIds = new Set<string>();
@@ -1335,6 +1362,7 @@ export default function PracticeTab({
 
       const hsaInfo = detectHsaExamInfo(ex, resolvedTotalQuestions);
       const parsedAttachments = parseExamAttachments(ex);
+      const aiLessonsCount = countAiLessonsInExam(ex);
 
       return {
         ...ex,
@@ -1350,6 +1378,7 @@ export default function PracticeTab({
         hsaPartShortNames: hsaInfo.partShortNames,
         hsaBadgeText: hsaInfo.badgeText,
         attachmentsCount: parsedAttachments.length,
+        aiLessonsCount,
         totalSubmissions: matchingAttempts.length,
         uniqueStudentCount: studentBestMap.size,
         avgScore: avgScore.toFixed(2),
@@ -1576,6 +1605,29 @@ export default function PracticeTab({
       );
     }
   };
+
+  const handleAiLessonExamUpdated = useCallback(
+    async (updatedExam: any) => {
+      if (!updatedExam?.id) return;
+      const targetId = String(updatedExam.id);
+      setAiLessonModalExam(updatedExam);
+
+      if (updatedExam.sourceType === "practice" || !updatedExam.sourceType) {
+        const updatedList = effectiveExams.map((ex) =>
+          String(ex?.id) === targetId ? { ...ex, ...updatedExam } : ex
+        );
+        setInternalExams(updatedList);
+        safeSaveExamsToLocal(updatedList);
+
+        if (typeof savePracticeExams === "function") {
+          try {
+            await savePracticeExams(updatedList);
+          } catch {}
+        }
+      }
+    },
+    [effectiveExams, savePracticeExams]
+  );
 
   const handleDeletePracticeExam = async (exam: any) => {
     if (!confirm(`Bạn có chắc chắn muốn xóa đề thi "${exam.title}"?`)) return;
@@ -1953,6 +2005,11 @@ export default function PracticeTab({
                                 ? ` (P1: ${exam.part1Count} • P2: ${exam.part2Count} • P3: ${exam.part3Count})`
                                 : ""}
                           </span>
+                          {exam.aiLessonsCount > 0 && (
+                            <span className="px-1.5 py-0.2 rounded bg-blue-50 text-[#1D4ED8] border border-blue-200 text-[10px] font-semibold">
+                              {"AI: " + exam.aiLessonsCount + "/" + exam.totalQuestionsCount + " câu"}
+                            </span>
+                          )}
                           {isPracticeSource && exam.solutionVideoUrl && (
                             <span className="px-1.5 py-0.2 rounded bg-blue-50 text-[#1D4ED8] border border-blue-200 text-[10px] font-semibold">
                               Có Video chữa
@@ -2047,6 +2104,32 @@ export default function PracticeTab({
                               />
                             </label>
                           )}
+
+                          <button
+                            type="button"
+                            disabled={isRowLoadingDetail}
+                            onClick={async () => {
+                              const fullExam = await ensureFullExamDataLoaded(exam);
+                              setAiLessonModalExam(fullExam);
+                            }}
+                            className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition disabled:opacity-50 ${
+                              exam.aiLessonsCount > 0
+                                ? "bg-blue-50 hover:bg-blue-100/80 text-[#1D4ED8] border-blue-200"
+                                : "bg-white hover:bg-[#F8FAFC] text-slate-700 border-slate-200/90"
+                            }`}
+                            title="Quản lý & tạo bài giảng bảng trắng AI từng câu"
+                          >
+                            {isRowLoadingDetail ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1D4ED8]" />
+                            ) : (
+                              <PenTool className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                            )}
+                            <span>
+                              {exam.aiLessonsCount > 0
+                                ? `AI (${exam.aiLessonsCount}/${exam.totalQuestionsCount})`
+                                : "Bài giảng AI"}
+                            </span>
+                          </button>
 
                           <button
                             type="button"
@@ -2401,6 +2484,16 @@ export default function PracticeTab({
           </div>
         </div>
       )}
+
+      {/* MODAL QUẢN LÝ & SINH BÀI GIẢNG BẢNG TRẮNG AI */}
+      <AiLessonGeneratorModal
+        isOpen={Boolean(aiLessonModalExam)}
+        exam={aiLessonModalExam}
+        onClose={() => setAiLessonModalExam(null)}
+        onExamUpdated={handleAiLessonExamUpdated}
+        supabase={effectiveSupabase}
+        showToast={showToast}
+      />
 
       {/* MODAL GHÉP THÊM PHẦN THI HSA TRỰC TIẾP TRONG BẢNG */}
       {hsaAppendModalState.isOpen && (
