@@ -13,23 +13,28 @@ import type {
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
+type AiLessonStepWithNote = AiLessonStep & {
+  diagramNote?: string;
+};
+
 /* ------------------------------------------------------------------ */
-/* Cấu hình Edge-TTS (Node 20+ native WebSocket, không cần Python)     */
+/* Cấu hình Edge-TTS (Node 20+ native WebSocket, SSML nhấn nhá)        */
 /* ------------------------------------------------------------------ */
 
 const DEFAULT_VOICE = "vi-VN-NamMinhNeural";
+const DEFAULT_SPEECH_RATE = "+16%";
 const OUTPUT_FORMAT = "audio-24khz-48kbitrate-mono-mp3";
 const TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
 const EDGE_CHROMIUM_FULL_VERSION = "130.0.2849.68";
 const SEC_MS_GEC_VERSION = `1-${EDGE_CHROMIUM_FULL_VERSION}`;
 const WINDOWS_EPOCH_OFFSET_SEC = 11644473600;
-const STEP_PAUSE_MS = 450;
+const STEP_SAFETY_BUFFER_MS = 450;
 const BYTES_PER_SEC_48KBPS = 6000;
+const SILENT_FRAME_DURATION_MS = 24;
 
 /**
  * 1 khung câm hợp lệ MPEG-2 Layer III, 24kHz, 48kbps, Mono:
  * kích thước = floor(72 * 48000 / 24000) = 144 bytes = 24ms.
- * 19 khung = 456ms nghỉ ngắt nhịp sư phạm thực tế giữa các bước.
  */
 const SILENT_MP3_FRAME_24KHZ_48K = (() => {
   const frame = Buffer.alloc(144, 0);
@@ -40,9 +45,10 @@ const SILENT_MP3_FRAME_24KHZ_48K = (() => {
   return frame;
 })();
 
-const PAUSE_SILENCE_BUFFER = Buffer.concat(
-  Array.from({ length: 19 }, () => SILENT_MP3_FRAME_24KHZ_48K)
-);
+function createSilenceBuffer(durationMs: number): Buffer {
+  const frameCount = Math.max(1, Math.round(durationMs / SILENT_FRAME_DURATION_MS));
+  return Buffer.concat(Array.from({ length: frameCount }, () => SILENT_MP3_FRAME_24KHZ_48K));
+}
 
 function generateSecMsGec(): string {
   let ticks = Math.floor(Date.now() / 1000) + WINDOWS_EPOCH_OFFSET_SEC;
@@ -64,7 +70,11 @@ function escapeXml(text: string): string {
     .replace(/'/g, "&apos;");
 }
 
-function sanitizeSpeechForTts(raw: string): string {
+/**
+ * Làm sạch ký hiệu LaTeX thô nhưng GIỮ NGUYÊN thẻ nhấn `[[...]]` và dấu ngắt `|`
+ * để `buildExpressiveSsml` biên dịch thành `<prosody>` và `<break>`.
+ */
+function sanitizeSpeechPreservingMarkup(raw: string): string {
   return String(raw || "")
     .replace(/\$\$/g, " ")
     .replace(/\$/g, " ")
@@ -72,7 +82,7 @@ function sanitizeSpeechForTts(raw: string): string {
     .replace(/\\sqrt/g, " căn bậc hai của ")
     .replace(/\\perp/g, " vuông góc với ")
     .replace(/\\Leftrightarrow|\\iff/g, " tương đương ")
-    .replace(/\\Rightarrow/g, " suy ra ")
+    .replace(/\\Rightarrow|\\implies/g, " suy ra ")
     .replace(/\\cdot|\\times/g, " nhân ")
     .replace(/\\infty/g, " vô cùng ")
     .replace(/\\[a-zA-Z]+/g, " ")
@@ -81,23 +91,194 @@ function sanitizeSpeechForTts(raw: string): string {
     .trim();
 }
 
+function stripExpressiveMarkup(raw: string): string {
+  return sanitizeSpeechPreservingMarkup(raw)
+    .replace(/\[\[([\s\S]*?)\]\]/g, "$1")
+    .replace(/\s*\|\s*/g, ", ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function estimateSpeechDurationMs(speech: string): number {
-  const words = speech.trim().split(/\s+/).filter(Boolean).length;
-  return Math.max(2500, words * 380 + STEP_PAUSE_MS);
+  const plain = stripExpressiveMarkup(speech);
+  const words = plain.split(/\s+/).filter(Boolean).length;
+  // Tốc độ đọc +16% (~330ms/từ) + đệm an toàn 450ms
+  return Math.max(2500, words * 330 + STEP_SAFETY_BUFFER_MS);
 }
 
 /**
- * Kết nối trực tiếp Edge-TTS WebSocket bằng native WebSocket (Node 20+).
- * Trả về Buffer MP3 (24kHz 48kbps mono) cho 1 đoạn lời giảng.
+ * Biên dịch lời thoại có thẻ nhấn `[[từ khóa]]` và dấu dừng `|` thành SSML biểu cảm:
+ * - Tốc độ giảng mặc định: rate="+16%"
+ * - `[[từ khóa]]` -> `<prosody pitch="+6%" rate="-4%" volume="+12%">từ khóa</prosody><break time="140ms"/>`
+ * - `|` và dấu `.` `:` `!` `?` -> `<break time="320ms"/>`
+ * - Dấu `,` -> `<break time="220ms"/>`
  */
-async function synthesizeEdgeTtsChunk(
-  text: string,
-  voice: string = DEFAULT_VOICE,
-  timeoutMs: number = 14000
-): Promise<Buffer> {
-  const cleanText = sanitizeSpeechForTts(text);
-  if (!cleanText) return Buffer.alloc(0);
+function buildExpressiveSsml(rawSpeech: string, voiceName: string = DEFAULT_VOICE): string {
+  const cleaned = sanitizeSpeechPreservingMarkup(rawSpeech);
+  const formatPlainSegment = (segment: string): string => {
+    let escaped = escapeXml(segment);
+    escaped = escaped.replace(/\s*\|\s*/g, '<break time="320ms"/> ');
+    escaped = escaped.replace(/([.:!?])(\s+|$)/g, '$1<break time="320ms"/> ');
+    escaped = escaped.replace(/(,)(\s+)/g, '$1<break time="220ms"/> ');
+    return escaped;
+  };
 
+  const re = /\[\[([\s\S]+?)\]\]/g;
+  let inner = "";
+  let last = 0;
+  let m: RegExpExecArray | null;
+
+  while ((m = re.exec(cleaned)) !== null) {
+    if (m.index > last) {
+      inner += formatPlainSegment(cleaned.slice(last, m.index));
+    }
+    const emphasized = escapeXml(m[1].trim());
+    if (emphasized) {
+      inner += `<prosody pitch="+6%" rate="-4%" volume="+12%">${emphasized}</prosody><break time="140ms"/>`;
+    }
+    last = m.index + m[0].length;
+  }
+
+  if (last < cleaned.length) {
+    inner += formatPlainSegment(cleaned.slice(last));
+  }
+
+  return (
+    `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="vi-VN">` +
+    `<voice name="${escapeXml(voiceName)}">` +
+    `<prosody pitch="+0Hz" rate="${DEFAULT_SPEECH_RATE}" volume="+0%">${inner}</prosody>` +
+    `</voice></speak>`
+  );
+}
+
+/**
+ * SSML dự phòng an toàn (không lồng `<prosody>`, không `<break>`) trong trường hợp
+ * Edge ReadAloud từ chối thẻ SSML nâng cao.
+ */
+function buildSimpleFastSsml(rawSpeech: string, voiceName: string = DEFAULT_VOICE): string {
+  const plain = stripExpressiveMarkup(rawSpeech);
+  return (
+    `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="vi-VN">` +
+    `<voice name="${escapeXml(voiceName)}">` +
+    `<prosody pitch="+0Hz" rate="${DEFAULT_SPEECH_RATE}" volume="+0%">${escapeXml(plain)}</prosody>` +
+    `</voice></speak>`
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Đo chính xác thời lượng MP3 theo từng MPEG Audio Frame Header       */
+/* ------------------------------------------------------------------ */
+
+const BITRATE_MPEG1_L1 = [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448];
+const BITRATE_MPEG1_L2 = [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384];
+const BITRATE_MPEG1_L3 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
+const BITRATE_MPEG2_L1 = [0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256];
+const BITRATE_MPEG2_L23 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+
+const SAMPLE_RATES_BY_VERSION: Record<number, number[]> = {
+  3: [44100, 48000, 32000], // MPEG 1
+  2: [22050, 24000, 16000], // MPEG 2
+  0: [11025, 12000, 8000]   // MPEG 2.5
+};
+
+function measureMp3DurationMs(mp3Buffer: Buffer): number {
+  if (!mp3Buffer || mp3Buffer.length < 4) return 0;
+
+  let offset = 0;
+
+  // Bỏ qua ID3v2 header nếu có
+  if (
+    mp3Buffer.length >= 10 &&
+    mp3Buffer[0] === 0x49 &&
+    mp3Buffer[1] === 0x44 &&
+    mp3Buffer[2] === 0x33
+  ) {
+    const id3Size =
+      ((mp3Buffer[6] & 0x7f) << 21) |
+      ((mp3Buffer[7] & 0x7f) << 14) |
+      ((mp3Buffer[8] & 0x7f) << 7) |
+      (mp3Buffer[9] & 0x7f);
+    const hasFooter = (mp3Buffer[5] & 0x10) !== 0 ? 10 : 0;
+    offset = Math.min(mp3Buffer.length, 10 + id3Size + hasFooter);
+  }
+
+  let totalMs = 0;
+  let frameCount = 0;
+
+  while (offset + 4 <= mp3Buffer.length) {
+    // Kiểm tra 11-bit sync word (0xFF 0xE0)
+    if (mp3Buffer[offset] !== 0xff || (mp3Buffer[offset + 1] & 0xe0) !== 0xe0) {
+      offset += 1;
+      continue;
+    }
+
+    const b1 = mp3Buffer[offset + 1];
+    const b2 = mp3Buffer[offset + 2];
+
+    const versionBits = (b1 >> 3) & 0x03; // 0=MPEG2.5, 1=reserved, 2=MPEG2, 3=MPEG1
+    const layerBits = (b1 >> 1) & 0x03;   // 0=reserved, 1=LayerIII, 2=LayerII, 3=LayerI
+    const bitrateIndex = (b2 >> 4) & 0x0f;
+    const sampleRateIndex = (b2 >> 2) & 0x03;
+    const padding = (b2 >> 1) & 0x01;
+
+    if (
+      versionBits === 1 ||
+      layerBits === 0 ||
+      bitrateIndex === 0 ||
+      bitrateIndex === 15 ||
+      sampleRateIndex === 3
+    ) {
+      offset += 1;
+      continue;
+    }
+
+    const sampleRates = SAMPLE_RATES_BY_VERSION[versionBits];
+    const sampleRate = sampleRates?.[sampleRateIndex] ?? 0;
+
+    let bitrateKbps = 0;
+    if (versionBits === 3) {
+      if (layerBits === 3) bitrateKbps = BITRATE_MPEG1_L1[bitrateIndex];
+      else if (layerBits === 2) bitrateKbps = BITRATE_MPEG1_L2[bitrateIndex];
+      else bitrateKbps = BITRATE_MPEG1_L3[bitrateIndex];
+    } else {
+      bitrateKbps =
+        layerBits === 3 ? BITRATE_MPEG2_L1[bitrateIndex] : BITRATE_MPEG2_L23[bitrateIndex];
+    }
+
+    if (!sampleRate || !bitrateKbps) {
+      offset += 1;
+      continue;
+    }
+
+    const samplesPerFrame =
+      layerBits === 3 ? 384 : layerBits === 2 ? 1152 : versionBits === 3 ? 1152 : 576;
+
+    const bitrateBps = bitrateKbps * 1000;
+    const frameSize =
+      layerBits === 3
+        ? Math.floor((12 * bitrateBps) / sampleRate + padding) * 4
+        : Math.floor(((samplesPerFrame / 8) * bitrateBps) / sampleRate) + padding;
+
+    if (frameSize < 4 || offset + frameSize > mp3Buffer.length) {
+      break;
+    }
+
+    totalMs += (samplesPerFrame / sampleRate) * 1000;
+    frameCount += 1;
+    offset += frameSize;
+  }
+
+  if (frameCount === 0) {
+    return Math.round((mp3Buffer.length / BYTES_PER_SEC_48KBPS) * 1000);
+  }
+  return Math.round(totalMs);
+}
+
+/* ------------------------------------------------------------------ */
+/* Gửi SSML qua Edge-TTS WebSocket                                     */
+/* ------------------------------------------------------------------ */
+
+async function sendSsmlToEdgeTts(ssmlBody: string, timeoutMs: number = 14000): Promise<Buffer> {
   const WS = globalThis.WebSocket;
   if (typeof WS !== "function") {
     throw new Error("Native WebSocket không khả dụng trong runtime hiện tại.");
@@ -172,12 +353,6 @@ async function synthesizeEdgeTtsChunk(
             }
           });
 
-        const ssmlBody =
-          `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='vi-VN'>` +
-          `<voice name='${escapeXml(voice)}'>` +
-          `<prosody pitch='+0Hz' rate='+0%' volume='+0%'>${escapeXml(cleanText)}</prosody>` +
-          `</voice></speak>`;
-
         const ssmlMsg =
           `X-RequestId:${requestId}\r\n` +
           `Content-Type:application/ssml+xml\r\n` +
@@ -239,6 +414,28 @@ async function synthesizeEdgeTtsChunk(
       }
     };
   });
+}
+
+async function synthesizeEdgeTtsChunk(
+  text: string,
+  voice: string = DEFAULT_VOICE,
+  timeoutMs: number = 14000
+): Promise<Buffer> {
+  const cleanText = sanitizeSpeechPreservingMarkup(text);
+  if (!cleanText) return Buffer.alloc(0);
+
+  const expressiveSsml = buildExpressiveSsml(cleanText, voice);
+  try {
+    return await sendSsmlToEdgeTts(expressiveSsml, timeoutMs);
+  } catch (expressiveErr) {
+    // Dự phòng 1 lần với SSML đơn giản (vẫn giữ rate="+16%") nếu Edge-TTS từ chối thẻ lồng
+    const simpleSsml = buildSimpleFastSsml(cleanText, voice);
+    try {
+      return await sendSsmlToEdgeTts(simpleSsml, timeoutMs);
+    } catch {
+      throw expressiveErr;
+    }
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -303,6 +500,11 @@ const LESSON_RESPONSE_SCHEMA = {
           boardTitle: { type: Type.STRING },
           boardLatex: { type: Type.STRING },
           speech: { type: Type.STRING },
+          diagramNote: {
+            type: Type.STRING,
+            description:
+              "Chỉ dẫn trực quan ngắn gọn tối đa 10-14 từ (có thể dùng $...$) chỉ rõ chi tiết cần quan sát trên hình vẽ ở bước này."
+          },
           highlightDiagramIds: {
             type: Type.ARRAY,
             items: { type: Type.STRING }
@@ -335,23 +537,27 @@ const SYSTEM_PROMPT = `Bạn là thầy giáo chuyên luyện thi THPT Quốc Gi
 Nhiệm vụ của bạn là biên kịch bài giảng bảng trắng tương tác (4 đến 6 bước) giúp học sinh hiểu sâu bản chất.
 
 QUY TẮC BẮT BUỘC:
-1. Giọng văn sư phạm chuẩn thầy giáo TCT: xưng "Thầy" - gọi "các em" (VD: "Thầy chào các em", "Các em quan sát lên đề bài...", "Tại sao ta lại biến đổi như vậy?"). Tự nhiên, ấm áp, rành mạch, tuyệt đối không dùng emoji.
-2. Bước 0 (stepIndex = 0) LUÔN là "Bước 0: Phân tích đề bài":
+1. Giọng văn sư phạm chuẩn thầy giáo TCT: xưng "Thầy" - gọi "các em" (VD: "Thầy chào các em", "Các em quan sát lên đề bài...", "Tại sao ta lại biến đổi như vậy?"). Tự nhiên, dứt khoát, rành mạch, tuyệt đối không dùng emoji.
+2. Nhấn nhá và ngắt nghỉ trong lời thoại (speech):
+   - TUYỆT ĐỐI KHÔNG chứa ký hiệu LaTeX thô (\\frac, \\sqrt, ^2, $, \\cdot, \\Leftrightarrow...). Phiên âm hoàn toàn sang tiếng Việt tự nhiên để giọng đọc Nam Minh đọc trôi chảy.
+   - BẮT BUỘC đánh dấu 1 đến 3 cụm từ khóa quan trọng nhất trong mỗi bước bằng cặp ngoặc vuông kép [[...]] để giọng đọc nhấn mạnh (VD: "Các em nhìn vào đồ thị, đường [[tiệm cận đứng]] chính là đường nét đứt tại [[x bằng âm 1]].").
+   - Dùng dấu gạch đứng | tại những chỗ thầy cần dừng lại một nhịp suy nghĩ trước khi chốt ý quan trọng.
+3. Bước 0 (stepIndex = 0) LUÔN là "Bước 0: Phân tích đề bài":
    - Chỉ ra chính xác cụm từ khóa quan trọng xuất hiện nguyên văn (phần chữ thường, không nằm trong $...$) trên đề bài gốc và điền vào penAction = { type: "circle" hoặc "underline", target: "prompt", highlightText: "<cụm từ khóa nguyên văn>", color: "#DC2626" }.
    - Cảnh báo bẫy thường gặp và nêu định hướng giải tổng quát.
-3. TÔN TRỌNG 100% LỜI GIẢI GIÁO VIÊN (teacherSolution):
+4. TÔN TRỌNG 100% LỜI GIẢI GIÁO VIÊN (teacherSolution):
    - Nếu có teacherSolution, BẮT BUỘC giữ đúng phương pháp giải, công thức giải nhanh và mẹo của giáo viên.
    - Chỉ tách thành 4 đến 6 bước nhỏ rõ ràng và giải thích rõ "Tại sao" ở từng phép biến đổi, tuyệt đối không tự ý đổi sang cách giải khác.
-4. Chuẩn hóa công thức & lời đọc:
-   - boardLatex: trình bày ngắn gọn, sạch đẹp bằng KaTeX chuẩn ($...$, $$...$$, dùng \\dfrac thay cho \\frac, có thể dùng bảng biến thiên thu gọn bằng \\begin{array} nếu là câu cực trị/đơn điệu).
-   - speech: TUYỆT ĐỐI KHÔNG chứa ký hiệu LaTeX thô (\\frac, \\sqrt, ^2, $, \\cdot, \\Leftrightarrow...). Phiên âm hoàn toàn sang tiếng Việt tự nhiên để giọng đọc Nam Minh đọc trôi chảy (VD: "x bình phương trừ 3x cộng 2", "căn bậc hai của 3", "a mũ 3 căn 3 chia 3").
-5. Hình vẽ SVG (diagram):
-   - Nếu đề bài đã cung cấp imageUrl gốc, bắt buộc đặt diagram.type = "image_overlay", baseImageUrl = imageUrl, elements = [].
-   - Nếu không có imageUrl và câu hỏi thuộc hàm số, hình học hoặc xác suất, sinh diagram.type = "svg_vector" trên viewBox = "0 0 360 280":
-     + Nét vẽ chuẩn đề thi sách giáo khoa: thanh mảnh, màu đen than stroke = "#1E293B", strokeWidth = 1.5.
-     + Đường gióng tọa độ hoặc cạnh khuất: dashed = true, stroke = "#64748B", strokeWidth = 1.1.
-     + Chấm điểm gọn r = 3, nhãn tọa độ/đỉnh ngắn gọn.
-   - Nếu câu hỏi thuần đại số/tính toán không cần hình, đặt diagram.type = "none", elements = [].`;
+5. Công thức trên bảng (boardLatex):
+   - MỌI biểu thức toán học, biến số, phương trình, phân số, giới hạn trong boardLatex BẮT BUỘC bọc chuẩn trong $...$ hoặc $$...$$ (VD: $$y = \\dfrac{2x-1}{x+1}$$). Không bao giờ để lệnh LaTeX trần bên ngoài dấu $.
+6. Hình vẽ & Chỉ dẫn trực quan (diagram và diagramNote):
+   - Nếu câu hỏi có imageUrl gốc từ file Word:
+     + BẮT BUỘC đặt diagram.type = "image_overlay", baseImageUrl = imageUrl, và elements = [] (TUYỆT ĐỐI KHÔNG tự đoán tọa độ để vẽ đè lên ảnh gốc).
+     + Ở các bước liên quan đến hình vẽ, điền trường diagramNote thật súc tích (tối đa 10-14 từ, dùng $...$ chuẩn KaTeX), VD: "Đường tiệm cận đứng là nét đứt thẳng đứng tại $x = -1$" hoặc "Đồ thị đi qua điểm $(0; -2)$ và $(2; 0)$".
+   - Nếu KHÔNG có imageUrl và câu hỏi thuộc hàm số, hình học hoặc xác suất:
+     + Sinh diagram.type = "svg_vector" trên viewBox = "0 0 360 280" với nét vẽ mảnh chuẩn SGK: stroke = "#1E293B", strokeWidth = 1.5; đường gióng/cạnh khuất dashed = true, stroke = "#64748B", strokeWidth = 1.1; chấm điểm gọn r = 3.
+     + Kết hợp highlightDiagramIds và diagramNote ngắn gọn nếu hữu ích.
+   - Nếu câu hỏi thuần đại số/tính toán không cần hình: đặt diagram.type = "none", elements = [].`;
 
 interface GenerateAiLessonRequest {
   mode?: "full" | "tts_only";
@@ -377,11 +583,12 @@ function sanitizeIdPart(raw: string): string {
 function normalizeDiagram(raw: any, imageUrl?: string): AiQuestionDiagram {
   const cleanImage = String(imageUrl || "").trim();
   if (cleanImage) {
+    // Ảnh gốc từ đề Word: không vẽ đè tọa độ mù lên ảnh, chỉ dùng ảnh gốc + thẻ diagramNote
     return {
       type: "image_overlay",
       viewBox: "0 0 360 280",
       baseImageUrl: cleanImage,
-      elements: Array.isArray(raw?.elements) ? normalizeElements(raw.elements) : []
+      elements: []
     };
   }
 
@@ -397,9 +604,12 @@ function normalizeDiagram(raw: any, imageUrl?: string): AiQuestionDiagram {
 
   return {
     type: rawType,
-    viewBox: typeof raw?.viewBox === "string" && raw.viewBox.trim() ? raw.viewBox.trim() : "0 0 360 280",
+    viewBox:
+      typeof raw?.viewBox === "string" && raw.viewBox.trim()
+        ? raw.viewBox.trim()
+        : "0 0 360 280",
     baseImageUrl: rawType === "image_overlay" ? raw?.baseImageUrl : undefined,
-    elements
+    elements: rawType === "image_overlay" ? [] : elements
   };
 }
 
@@ -467,7 +677,8 @@ function normalizePenAction(raw: any, stepIndex: number): AiPenAction | undefine
 
 /**
  * Dùng chung cho cả mode="full" và mode="tts_only":
- * Thu âm tuần tự từng bước qua Edge-TTS (48kbps mono), tính chính xác startMs/endMs,
+ * Thu âm từng bước bằng Edge-TTS SSML biểu cảm, đo thời lượng thực tế từng MPEG frame
+ * (`measureMp3DurationMs`) + đệm an toàn 450ms để tuyệt đối không cắt ngang giọng đọc,
  * ghép 1 file MP3 duy nhất và upload lên Supabase Storage bucket "exam-media".
  */
 async function synthesizeStepsAndUploadAudio(params: {
@@ -478,7 +689,7 @@ async function synthesizeStepsAndUploadAudio(params: {
   rawSteps: any[];
   preserveSpeechRaw?: boolean;
 }): Promise<{
-  steps: AiLessonStep[];
+  steps: AiLessonStepWithNote[];
   totalDurationMs: number;
   audioUrl: string;
 }> {
@@ -486,23 +697,25 @@ async function synthesizeStepsAndUploadAudio(params: {
   const synthesizedChunks: Buffer[] = [];
   let ttsAvailable = true;
   let cursorMs = 0;
-  const finalizedSteps: AiLessonStep[] = [];
+  const finalizedSteps: AiLessonStepWithNote[] = [];
 
   for (let i = 0; i < rawSteps.length; i++) {
     const st = rawSteps[i];
     const rawSpeech = String(st?.speech || "").trim();
-    const ttsSpeech = sanitizeSpeechForTts(rawSpeech);
+    const ttsSpeech = sanitizeSpeechPreservingMarkup(rawSpeech);
     let stepDurationMs = estimateSpeechDurationMs(ttsSpeech || rawSpeech);
 
     if (ttsAvailable && ttsSpeech) {
       try {
         const chunkBuf = await synthesizeEdgeTtsChunk(ttsSpeech, voiceName);
-        const rawAudioMs = Math.round((chunkBuf.length / BYTES_PER_SEC_48KBPS) * 1000);
-        stepDurationMs = Math.max(2500, rawAudioMs + STEP_PAUSE_MS);
-        synthesizedChunks.push(chunkBuf);
-        if (i < rawSteps.length - 1) {
-          synthesizedChunks.push(PAUSE_SILENCE_BUFFER);
-        }
+        const exactAudioMs = measureMp3DurationMs(chunkBuf);
+        const desiredStepMs = Math.max(2500, exactAudioMs + STEP_SAFETY_BUFFER_MS);
+        const silenceNeededMs = Math.max(STEP_SAFETY_BUFFER_MS, desiredStepMs - exactAudioMs);
+        const silenceBuf = createSilenceBuffer(silenceNeededMs);
+        const exactSilenceMs = measureMp3DurationMs(silenceBuf);
+
+        stepDurationMs = exactAudioMs + exactSilenceMs;
+        synthesizedChunks.push(chunkBuf, silenceBuf);
       } catch (ttsErr) {
         console.warn(
           `[generate-ai-lesson] Edge-TTS fallback cho ${questionLabel} (bước ${i}):`,
@@ -517,6 +730,11 @@ async function synthesizeStepsAndUploadAudio(params: {
     const endMs = cursorMs + stepDurationMs;
     cursorMs = endMs;
 
+    const diagramNote =
+      typeof st?.diagramNote === "string" && st.diagramNote.trim()
+        ? st.diagramNote.trim()
+        : undefined;
+
     finalizedSteps.push({
       stepIndex: i,
       startMs,
@@ -526,6 +744,7 @@ async function synthesizeStepsAndUploadAudio(params: {
       ).trim(),
       boardLatex: String(st?.boardLatex || "").trim(),
       speech: preserveSpeechRaw ? rawSpeech : ttsSpeech,
+      diagramNote,
       highlightDiagramIds: Array.isArray(st?.highlightDiagramIds)
         ? st.highlightDiagramIds.map((x: any) => String(x)).filter(Boolean)
         : undefined,
@@ -651,7 +870,7 @@ export async function POST(req: NextRequest) {
     }
 
     /* -------------------------------------------------------------- */
-    /* CHẾ ĐỘ 2: full (Gemini 3.5 Flash Lite + Edge-TTS Nam Minh)     */
+    /* CHẾ ĐỘ 2: full (Gemini 3.5 Flash Lite + Edge-TTS SSML Nam Minh)*/
     /* -------------------------------------------------------------- */
     const examId = String(body.examId || "").trim();
     const questionId = String(body.questionId || "").trim();
@@ -691,12 +910,14 @@ export async function POST(req: NextRequest) {
       `Đề bài: ${promptHtml}`,
       `Các phương án:\n${optionsBlock}`,
       correctAnswer ? `Đáp án đúng: ${correctAnswer}` : "Đáp án đúng: (tự xác định chính xác)",
-      imageUrl ? `Ảnh gốc từ đề thi (imageUrl): ${imageUrl}` : "Ảnh gốc từ đề thi: Không có",
+      imageUrl
+        ? `Ảnh gốc từ đề thi (imageUrl): ${imageUrl} (Hãy dùng image_overlay với elements=[] và viết diagramNote chỉ dẫn trực quan cho từng bước liên quan)`
+        : "Ảnh gốc từ đề thi: Không có",
       teacherSolution
         ? `LỜI GIẢI & MẸO CỦA GIÁO VIÊN (BẮT BUỘC BÁM SÁT 100%):\n${teacherSolution}`
         : "Lời giải giáo viên: Chưa có, hãy giải theo phương pháp chuẩn sách giáo khoa THPT dễ hiểu nhất.",
       "",
-      "Hãy xuất JSON gồm topicTag, diagram và 4 đến 6 steps đúng chuẩn sư phạm."
+      "Hãy xuất JSON gồm topicTag, diagram và 4 đến 6 steps đúng chuẩn sư phạm, có đánh dấu [[từ khóa]] và | trong speech."
     ].join("\n\n");
 
     const response = await ai.models.generateContent({
