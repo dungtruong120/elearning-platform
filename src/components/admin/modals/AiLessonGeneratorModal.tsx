@@ -11,11 +11,17 @@ import {
   Check,
   RefreshCw,
   Square,
-  Volume2
+  Volume2,
+  Edit3,
+  Save,
+  Plus,
+  Trash2,
+  ArrowUp,
+  ArrowDown
 } from "lucide-react";
 import { supabase as defaultSupabaseClient } from "@/lib/supabaseClient";
 import HomeworkVideoPlayer from "@/components/student/HomeworkVideoPlayer";
-import type { AiQuestionLesson } from "@/types/ai-lesson";
+import type { AiLessonStep, AiQuestionLesson } from "@/types/ai-lesson";
 
 export interface AiLessonGeneratorModalProps {
   isOpen: boolean;
@@ -43,7 +49,7 @@ interface FlatQuestionItem {
 }
 
 /* ------------------------------------------------------------------ */
-/* Tiện ích tách câu hỏi & render KaTeX độc lập                        */
+/* Tiện ích tách câu hỏi (hỗ trợ q.prompt_html) & render KaTeX độc lập */
 /* ------------------------------------------------------------------ */
 
 function escapeHtml(s: string): string {
@@ -70,16 +76,6 @@ function stripHtmlForTeacherBox(raw: any): string {
 
 const SAFE_IMG_URL = /^(https?:|data:image\/|blob:|\/)/i;
 
-function resolveMediaUrl(rawKey: string, mediaMap?: Record<string, string>): string | undefined {
-  if (!rawKey) return undefined;
-  const clean = rawKey.replace(/\$/g, "").trim();
-  if (SAFE_IMG_URL.test(clean)) return clean;
-  if (!mediaMap) return undefined;
-  const candidate = mediaMap[clean] || mediaMap[`$${clean}$`] || mediaMap[rawKey.trim()];
-  if (candidate && SAFE_IMG_URL.test(candidate)) return candidate;
-  return undefined;
-}
-
 function renderCompactMathHtml(text: string, mediaMap?: Record<string, string>): string {
   const cleaned = String(text || "")
     .replace(/<\s*br\s*\/?>/gi, "\n")
@@ -97,8 +93,8 @@ function renderCompactMathHtml(text: string, mediaMap?: Record<string, string>):
       out += escapeHtml(cleaned.slice(last, m.index)).replace(/\n/g, "<br/>");
     }
     if (m[1] !== undefined) {
-      const url = resolveMediaUrl(m[1], mediaMap);
-      if (url) {
+      const url = mediaMap?.[m[1].trim()];
+      if (url && SAFE_IMG_URL.test(url)) {
         out += `<img src="${escapeHtml(url)}" alt="" style="display:inline-block;max-height:7rem;max-width:100%;margin:4px 0;border-radius:6px" />`;
       }
     } else {
@@ -136,7 +132,7 @@ function extractOptionsFromQuestion(q: any): { key: string; textHtml: string }[]
       if (opt && typeof opt === "object") {
         const key = String(opt.key ?? opt.label ?? opt.id ?? letters[idx] ?? idx + 1).trim();
         const textHtml = String(
-          opt.text_html ?? opt.textHtml ?? opt.content ?? opt.text ?? opt.html ?? ""
+          opt.textHtml ?? opt.text_html ?? opt.content ?? opt.text ?? opt.html ?? ""
         ).trim();
         return { key, textHtml };
       }
@@ -150,12 +146,12 @@ function extractImageFromQuestion(q: any, mediaMap?: Record<string, string>): st
   if (direct && SAFE_IMG_URL.test(direct)) return direct;
 
   const prompt = String(
-    q?.prompt_html ?? q?.promptHtml ?? q?.content ?? q?.question_html ?? q?.question ?? q?.prompt ?? q?.text ?? ""
+    q?.prompt_html ?? q?.content ?? q?.question_html ?? q?.question ?? q?.prompt ?? q?.promptHtml ?? q?.text ?? ""
   );
-  const imgToken = prompt.match(/\[(?:img|image):\s*\$?([^\]$]+)\$?\s*\]/i);
+  const imgToken = prompt.match(/\[img:\$?([^\]$]+)\$?\]/i);
   if (imgToken && imgToken[1]) {
-    const resolved = resolveMediaUrl(imgToken[1], mediaMap);
-    if (resolved) return resolved;
+    const resolved = mediaMap?.[imgToken[1].trim()];
+    if (resolved && SAFE_IMG_URL.test(resolved)) return resolved;
   }
 
   const srcImg = prompt.match(/<img[^>]+src=["']([^"']+)["']/i);
@@ -192,37 +188,11 @@ function flattenExamQuestions(
     if (!q || typeof q !== "object") return;
     seq += 1;
     const questionNumber =
-      Number(q.order_index ?? q.questionNumber ?? q.number ?? seq) || seq;
+      Number(q.ai_lesson?.questionNumber ?? q.questionNumber ?? q.number) || seq;
     const questionId = String(q.id || `q-${sectionIndex}-${questionIndex}-${seq}`).trim();
-
-    const mergedMediaMap: Record<string, string> = {
-      ...(mediaMap || {}),
-      ...(q.media_map || q.mediaMap || {})
-    };
-
-    const imageUrl = extractImageFromQuestion(q, mergedMediaMap);
-
-    const rawPrompt = String(
-      q.prompt_html ??
-        q.promptHtml ??
-        q.content ??
-        q.question_html ??
-        q.question ??
-        q.prompt ??
-        q.text ??
-        ""
+    const promptHtml = String(
+      q.prompt_html ?? q.content ?? q.question_html ?? q.question ?? q.promptHtml ?? q.prompt ?? q.text ?? ""
     ).trim();
-
-    const passagePrefix = String(q.group_passage ?? q.passage_html ?? "").trim();
-    const combinedPrompt =
-      passagePrefix && rawPrompt && !rawPrompt.includes(passagePrefix)
-        ? `${passagePrefix}\n\n${rawPrompt}`
-        : rawPrompt || passagePrefix;
-
-    const promptHtml =
-      combinedPrompt ||
-      (imageUrl ? "Quan sát hình vẽ minh họa và chọn phương án đúng." : `Câu hỏi số ${questionNumber}`);
-
     const correctAnswer = String(
       q.correctAnswer ?? q.correct_answer ?? q.answer ?? q.correct ?? q.key ?? ""
     ).trim();
@@ -242,12 +212,12 @@ function flattenExamQuestions(
       isFlatRoot,
       questionId,
       questionNumber,
-      questionLabel: q.original_label || `Câu ${questionNumber}`,
+      questionLabel: `Câu ${questionNumber}`,
       promptHtml,
       options: extractOptionsFromQuestion(q),
       correctAnswer,
       defaultTeacherSolution,
-      imageUrl,
+      imageUrl: extractImageFromQuestion(q, mediaMap),
       aiLesson: existingLesson
     });
   };
@@ -255,14 +225,7 @@ function flattenExamQuestions(
   if (isSections) {
     list.forEach((sec: any, sIdx: number) => {
       if (Array.isArray(sec?.questions)) {
-        const secMedia = { ...(mediaMap || {}), ...(sec.media_map || sec.mediaMap || {}) };
-        sec.questions.forEach((q: any, qIdx: number) => {
-          const itemBefore = items.length;
-          pushQuestion(q, sIdx, qIdx, false);
-          if (items.length > itemBefore && !items[items.length - 1].imageUrl) {
-            items[items.length - 1].imageUrl = extractImageFromQuestion(q, secMedia);
-          }
-        });
+        sec.questions.forEach((q: any, qIdx: number) => pushQuestion(q, sIdx, qIdx, false));
       }
     });
   } else {
@@ -312,6 +275,23 @@ function cloneWithUpdatedQuestionLesson(
   };
 }
 
+function reindexDraftSteps(steps: AiLessonStep[]): { steps: AiLessonStep[]; totalDurationMs: number } {
+  let cursor = 0;
+  const normalized = steps.map((st, idx) => {
+    const prevSpan = Math.max(2500, (st.endMs || 0) - (st.startMs || 0) || 4000);
+    const startMs = cursor;
+    const endMs = cursor + prevSpan;
+    cursor = endMs;
+    return {
+      ...st,
+      stepIndex: idx,
+      startMs,
+      endMs
+    };
+  });
+  return { steps: normalized, totalDurationMs: Math.max(cursor, 3000) };
+}
+
 /* ------------------------------------------------------------------ */
 /* Component chính                                                     */
 /* ------------------------------------------------------------------ */
@@ -333,6 +313,12 @@ export default function AiLessonGeneratorModal({
   const [generatingKey, setGeneratingKey] = useState<string | null>(null);
   const [previewKey, setPreviewKey] = useState<string | null>(null);
   const [errorMap, setErrorMap] = useState<Record<string, string>>({});
+
+  // State cho Trình Sửa Từng Bước (Step Editor)
+  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const [draftSteps, setDraftSteps] = useState<AiLessonStep[]>([]);
+  const [savingStepsMode, setSavingStepsMode] = useState<null | "text_only" | "tts_only">(null);
+
   const [batchProgress, setBatchProgress] = useState<{
     running: boolean;
     current: number;
@@ -348,27 +334,10 @@ export default function AiLessonGeneratorModal({
   const workingExamRef = useRef<any | null>(exam);
   const abortBatchRef = useRef<boolean>(false);
 
-  const mediaMap = useMemo<Record<string, string>>(() => {
-    const merged: Record<string, string> = {
-      ...(workingExam?.media_map || workingExam?.mediaMap || {})
-    };
-    const rootList = Array.isArray(workingExam?.data)
-      ? workingExam.data
-      : Array.isArray(workingExam?.sections)
-        ? workingExam.sections
-        : [];
-    rootList.forEach((sec: any) => {
-      if (sec?.media_map) Object.assign(merged, sec.media_map);
-      if (sec?.mediaMap) Object.assign(merged, sec.mediaMap);
-      if (Array.isArray(sec?.questions)) {
-        sec.questions.forEach((q: any) => {
-          if (q?.media_map) Object.assign(merged, q.media_map);
-          if (q?.mediaMap) Object.assign(merged, q.mediaMap);
-        });
-      }
-    });
-    return merged;
-  }, [workingExam]);
+  const mediaMap = useMemo<Record<string, string>>(
+    () => (workingExam?.media_map || workingExam?.mediaMap || {}) as Record<string, string>,
+    [workingExam]
+  );
 
   useEffect(() => {
     if (!isOpen || !exam) return;
@@ -382,10 +351,13 @@ export default function AiLessonGeneratorModal({
     setTeacherNotesMap(notes);
     setSelectedKeys(new Set());
     setPreviewKey(null);
+    setEditingKey(null);
+    setDraftSteps([]);
+    setSavingStepsMode(null);
     setErrorMap({});
     setStatusFilter("all");
     abortBatchRef.current = false;
-  }, [isOpen, exam]);
+  }, [isOpen, exam?.id]);
 
   const questionsList = useMemo(
     () => (workingExam ? flattenExamQuestions(workingExam, mediaMap) : []),
@@ -445,7 +417,8 @@ export default function AiLessonGeneratorModal({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            examId: String(currentExam.id || "exam-default"),
+            mode: "full",
+            examId: String(currentExam.id),
             questionId: item.questionId,
             questionNumber: item.questionNumber,
             questionLabel: item.questionLabel,
@@ -473,6 +446,9 @@ export default function AiLessonGeneratorModal({
 
         workingExamRef.current = nextExam;
         setWorkingExam(nextExam);
+        if (editingKey === item.key) {
+          setDraftSteps(lesson.steps.map((s) => ({ ...s })));
+        }
 
         await persistExamToSupabase(nextExam);
         if (onExamUpdated) {
@@ -488,11 +464,11 @@ export default function AiLessonGeneratorModal({
         setGeneratingKey(null);
       }
     },
-    [teacherNotesMap, persistExamToSupabase, onExamUpdated]
+    [teacherNotesMap, persistExamToSupabase, onExamUpdated, editingKey]
   );
 
   const handleSingleGenerateClick = async (item: FlatQuestionItem) => {
-    if (batchProgress.running || generatingKey) return;
+    if (batchProgress.running || generatingKey || savingStepsMode) return;
     const ok = await generateSingleQuestion(item);
     if (showToast) {
       if (ok) {
@@ -503,12 +479,174 @@ export default function AiLessonGeneratorModal({
     }
   };
 
+  /* ---------------------------------------------------------------- */
+  /* Các thao tác của Trình Sửa Từng Bước (Step Editor)               */
+  /* ---------------------------------------------------------------- */
+
+  const handleToggleStepEditor = (item: FlatQuestionItem) => {
+    if (!item.aiLesson) return;
+    if (editingKey === item.key) {
+      setEditingKey(null);
+      setDraftSteps([]);
+      return;
+    }
+    setEditingKey(item.key);
+    setDraftSteps(
+      item.aiLesson.steps.map((st) => ({
+        ...st,
+        penAction: st.penAction ? { ...st.penAction } : undefined,
+        highlightDiagramIds: st.highlightDiagramIds ? [...st.highlightDiagramIds] : undefined
+      }))
+    );
+  };
+
+  const handleUpdateDraftStep = (
+    idx: number,
+    patch: Partial<Pick<AiLessonStep, "boardTitle" | "boardLatex" | "speech">>
+  ) => {
+    setDraftSteps((prev) =>
+      prev.map((st, i) => (i === idx ? { ...st, ...patch } : st))
+    );
+  };
+
+  const handleAddDraftStep = () => {
+    setDraftSteps((prev) => {
+      const lastEnd = prev[prev.length - 1]?.endMs ?? 0;
+      const nextIdx = prev.length;
+      return [
+        ...prev,
+        {
+          stepIndex: nextIdx,
+          startMs: lastEnd,
+          endMs: lastEnd + 4000,
+          boardTitle: `Bước ${nextIdx}: Giải thích bổ sung`,
+          boardLatex: "",
+          speech: ""
+        }
+      ];
+    });
+  };
+
+  const handleDeleteDraftStep = (idx: number) => {
+    setDraftSteps((prev) => {
+      if (prev.length <= 1) return prev;
+      return prev.filter((_, i) => i !== idx).map((st, i) => ({ ...st, stepIndex: i }));
+    });
+  };
+
+  const handleMoveDraftStep = (idx: number, dir: -1 | 1) => {
+    setDraftSteps((prev) => {
+      const target = idx + dir;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      const temp = next[idx];
+      next[idx] = next[target];
+      next[target] = temp;
+      return next.map((st, i) => ({ ...st, stepIndex: i }));
+    });
+  };
+
+  const handleSaveStepEditor = async (
+    item: FlatQuestionItem,
+    saveMode: "text_only" | "tts_only"
+  ) => {
+    if (!item.aiLesson || !workingExamRef.current || draftSteps.length === 0) return;
+    if (batchProgress.running || generatingKey || savingStepsMode) return;
+
+    setSavingStepsMode(saveMode);
+    setErrorMap((prev) => {
+      const next = { ...prev };
+      delete next[item.key];
+      return next;
+    });
+
+    const teacherSolution = (
+      teacherNotesMap[item.key] ??
+      item.aiLesson.teacherSolution ??
+      item.defaultTeacherSolution ??
+      ""
+    ).trim();
+
+    const { steps: reindexedSteps, totalDurationMs } = reindexDraftSteps(draftSteps);
+    const preparedLesson: AiQuestionLesson = {
+      ...item.aiLesson,
+      teacherSolution: teacherSolution || undefined,
+      steps: reindexedSteps,
+      totalDurationMs,
+      updatedAt: new Date().toISOString()
+    };
+
+    try {
+      let finalLesson = preparedLesson;
+
+      if (saveMode === "tts_only") {
+        const res = await fetch("/api/admin/generate-ai-lesson", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mode: "tts_only",
+            examId: String(workingExamRef.current.id),
+            questionId: item.questionId,
+            questionNumber: item.questionNumber,
+            questionLabel: item.questionLabel,
+            voiceName: item.aiLesson.voiceName || "vi-VN-NamMinhNeural",
+            existingLesson: preparedLesson
+          })
+        });
+
+        const payload = await res.json().catch(() => ({}));
+        if (!res.ok || !payload?.success || !payload?.lesson) {
+          throw new Error(payload?.error || `Lỗi thu âm lại MP3 (${res.status})`);
+        }
+        finalLesson = payload.lesson as AiQuestionLesson;
+      }
+
+      const nextExam = cloneWithUpdatedQuestionLesson(
+        workingExamRef.current,
+        item,
+        finalLesson,
+        teacherSolution
+      );
+
+      workingExamRef.current = nextExam;
+      setWorkingExam(nextExam);
+      setDraftSteps(finalLesson.steps.map((s) => ({ ...s })));
+
+      await persistExamToSupabase(nextExam);
+      if (onExamUpdated) {
+        await onExamUpdated(nextExam);
+      }
+
+      if (showToast) {
+        showToast(
+          saveMode === "tts_only"
+            ? `Đã lưu và thu âm lại MP3 (giọng Nam Minh) cho ${item.questionLabel}.`
+            : `Đã lưu thay đổi nội dung chữ & công thức cho ${item.questionLabel}.`,
+          "success"
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Không thể lưu chỉnh sửa bài giảng.";
+      setErrorMap((prev) => ({ ...prev, [item.key]: msg }));
+      if (showToast) {
+        showToast(msg, "error");
+      }
+    } finally {
+      setSavingStepsMode(null);
+    }
+  };
+
+  /* ---------------------------------------------------------------- */
+  /* Tạo hàng loạt cuốn chiếu                                         */
+  /* ---------------------------------------------------------------- */
+
   const handleBatchGenerate = async () => {
-    if (batchProgress.running || generatingKey) return;
+    if (batchProgress.running || generatingKey || savingStepsMode) return;
     const queue = questionsList.filter((q) => selectedKeys.has(q.key));
     if (queue.length === 0) return;
 
     abortBatchRef.current = false;
+    setEditingKey(null);
     setBatchProgress({
       running: true,
       current: 0,
@@ -574,11 +712,12 @@ export default function AiLessonGeneratorModal({
     batchProgress.total > 0
       ? Math.round((batchProgress.current / batchProgress.total) * 100)
       : 0;
+  const isBusy = batchProgress.running || Boolean(generatingKey) || Boolean(savingStepsMode);
 
   return (
     <div
       onClick={() => {
-        if (!batchProgress.running) onClose();
+        if (!isBusy) onClose();
       }}
       className="fixed inset-0 z-[520] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
     >
@@ -599,7 +738,7 @@ export default function AiLessonGeneratorModal({
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-1">
-              Giọng đọc Nam Minh (Edge-TTS 48kbps) kết hợp kịch bản bám sát lời giải giáo viên.
+              Giọng đọc Nam Minh (Edge-TTS 48kbps) kết hợp chỉnh sửa từng bước và thu âm lại nhanh không tốn quota AI.
             </p>
           </div>
 
@@ -618,7 +757,7 @@ export default function AiLessonGeneratorModal({
             ) : (
               <button
                 type="button"
-                disabled={selectedKeys.size === 0 || Boolean(generatingKey)}
+                disabled={selectedKeys.size === 0 || isBusy}
                 onClick={handleBatchGenerate}
                 className="px-3.5 py-2 rounded-lg bg-[#1D4ED8] hover:bg-blue-800 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
               >
@@ -629,7 +768,7 @@ export default function AiLessonGeneratorModal({
 
             <button
               type="button"
-              disabled={batchProgress.running}
+              disabled={isBusy}
               onClick={onClose}
               className="p-2 rounded-lg border border-slate-200/90 bg-white hover:bg-[#F8FAFC] text-slate-500 hover:text-slate-800 disabled:opacity-40 cursor-pointer"
               title="Đóng cửa sổ"
@@ -663,7 +802,7 @@ export default function AiLessonGeneratorModal({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={batchProgress.running}
+              disabled={isBusy}
               onClick={handleSelectAllMissing}
               className="px-3 py-1.5 rounded-lg bg-[#F8FAFC] hover:bg-slate-100 border border-slate-200/90 text-xs font-semibold text-slate-700 cursor-pointer disabled:opacity-50"
             >
@@ -672,7 +811,7 @@ export default function AiLessonGeneratorModal({
             {selectedKeys.size > 0 && (
               <button
                 type="button"
-                disabled={batchProgress.running}
+                disabled={isBusy}
                 onClick={() => setSelectedKeys(new Set())}
                 className="px-3 py-1.5 rounded-lg bg-white hover:bg-[#F8FAFC] border border-slate-200/90 text-xs font-semibold text-slate-500 cursor-pointer disabled:opacity-50"
               >
@@ -717,6 +856,7 @@ export default function AiLessonGeneratorModal({
               const isSelected = selectedKeys.has(item.key);
               const isGenerating = generatingKey === item.key;
               const isPreviewing = previewKey === item.key;
+              const isEditingSteps = editingKey === item.key;
               const errMsg = errorMap[item.key];
               const durationSec = item.aiLesson
                 ? Math.round(item.aiLesson.totalDurationMs / 1000)
@@ -733,7 +873,7 @@ export default function AiLessonGeneratorModal({
                       <input
                         type="checkbox"
                         checked={isSelected}
-                        disabled={batchProgress.running}
+                        disabled={isBusy}
                         onChange={() => toggleSelectKey(item.key)}
                         className="w-4 h-4 rounded border-slate-300 accent-[#1D4ED8] cursor-pointer"
                         aria-label={`Chọn ${item.questionLabel}`}
@@ -750,7 +890,9 @@ export default function AiLessonGeneratorModal({
                           <span>
                             {"Đã tạo (" +
                               durationSec +
-                              "s" +
+                              "s • " +
+                              item.aiLesson.steps.length +
+                              " bước" +
                               (item.aiLesson.audioUrl ? " • Có MP3" : " • Văn bản") +
                               ")"}
                           </span>
@@ -764,24 +906,41 @@ export default function AiLessonGeneratorModal({
 
                     <div className="flex items-center gap-2 flex-wrap">
                       {item.aiLesson && (
-                        <button
-                          type="button"
-                          onClick={() => setPreviewKey(isPreviewing ? null : item.key)}
-                          className={
-                            "px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition " +
-                            (isPreviewing
-                              ? "bg-blue-50 border-blue-200 text-[#1D4ED8]"
-                              : "bg-white hover:bg-[#F8FAFC] border-slate-200/90 text-slate-700")
-                          }
-                        >
-                          <Volume2 className="w-3.5 h-3.5 text-[#1D4ED8]" />
-                          <span>{isPreviewing ? "Ẩn khung xem thử" : "Xem & Nghe thử"}</span>
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            disabled={isBusy && !isEditingSteps}
+                            onClick={() => handleToggleStepEditor(item)}
+                            className={
+                              "px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition disabled:opacity-50 " +
+                              (isEditingSteps
+                                ? "bg-[#1D4ED8] border-[#1D4ED8] text-white"
+                                : "bg-white hover:bg-[#F8FAFC] border-slate-200/90 text-slate-700")
+                            }
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>{isEditingSteps ? "Đóng sửa bước" : "Sửa từng bước"}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setPreviewKey(isPreviewing ? null : item.key)}
+                            className={
+                              "px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition " +
+                              (isPreviewing
+                                ? "bg-blue-50 border-blue-200 text-[#1D4ED8]"
+                                : "bg-white hover:bg-[#F8FAFC] border-slate-200/90 text-slate-700")
+                            }
+                          >
+                            <Volume2 className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                            <span>{isPreviewing ? "Ẩn khung xem thử" : "Xem & Nghe thử"}</span>
+                          </button>
+                        </>
                       )}
 
                       <button
                         type="button"
-                        disabled={batchProgress.running || Boolean(generatingKey)}
+                        disabled={isBusy}
                         onClick={() => handleSingleGenerateClick(item)}
                         className={
                           "px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition disabled:opacity-50 " +
@@ -861,6 +1020,190 @@ export default function AiLessonGeneratorModal({
                       className="w-full rounded-lg border border-slate-200/90 bg-white px-3 py-2 text-xs text-slate-800 leading-relaxed outline-none focus:border-[#1D4ED8] resize-y disabled:bg-[#F8FAFC]"
                     />
                   </div>
+
+                  {/* TRÌNH SỬA TỪNG BƯỚC (STEP EDITOR) */}
+                  {isEditingSteps && item.aiLesson && (
+                    <div className="bg-[#F8FAFC] border border-slate-200/90 rounded-xl p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200/80">
+                        <div>
+                          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                            {"Sửa từng bước bài giảng — " + item.questionLabel}
+                          </h4>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            Chỉnh trực tiếp công thức trên bảng hoặc lời thoại thầy Nam Minh đọc rồi bấm thu âm lại nhanh (~2 giây, không gọi lại AI).
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={Boolean(savingStepsMode)}
+                          onClick={handleAddDraftStep}
+                          className="px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50 text-[#1D4ED8] border border-blue-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition disabled:opacity-50"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Thêm bước</span>
+                        </button>
+                      </div>
+
+                      <div className="space-y-2.5">
+                        {draftSteps.map((st, sIdx) => {
+                          const stepSec = Math.max(
+                            0,
+                            Math.round(((st.endMs || 0) - (st.startMs || 0)) / 100) / 10
+                          );
+
+                          return (
+                            <div
+                              key={`${item.key}-draft-${sIdx}`}
+                              className="bg-white border border-slate-200/90 rounded-lg p-3.5 space-y-2.5"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <span className="px-2 py-0.5 rounded bg-blue-50 text-[#1D4ED8] border border-blue-200 text-[11px] font-bold">
+                                    {"Bước " + sIdx}
+                                  </span>
+                                  {stepSec > 0 && (
+                                    <span className="text-[11px] text-slate-400 tabular-nums">
+                                      {stepSec.toFixed(1) + "s"}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={sIdx === 0 || Boolean(savingStepsMode)}
+                                    onClick={() => handleMoveDraftStep(sIdx, -1)}
+                                    className="p-1.5 rounded-md border border-slate-200/90 bg-white hover:bg-[#F8FAFC] text-slate-600 disabled:opacity-35 cursor-pointer"
+                                    title="Đưa lên trên"
+                                  >
+                                    <ArrowUp className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      sIdx === draftSteps.length - 1 || Boolean(savingStepsMode)
+                                    }
+                                    onClick={() => handleMoveDraftStep(sIdx, 1)}
+                                    className="p-1.5 rounded-md border border-slate-200/90 bg-white hover:bg-[#F8FAFC] text-slate-600 disabled:opacity-35 cursor-pointer"
+                                    title="Đưa xuống dưới"
+                                  >
+                                    <ArrowDown className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={draftSteps.length <= 1 || Boolean(savingStepsMode)}
+                                    onClick={() => handleDeleteDraftStep(sIdx)}
+                                    className="p-1.5 rounded-md border border-slate-200/90 bg-white hover:bg-red-50 text-slate-500 hover:text-[#DC2626] disabled:opacity-35 cursor-pointer"
+                                    title="Xóa bước này"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="space-y-1">
+                                <label className="block text-[11px] font-semibold text-slate-600">
+                                  Tiêu đề bước (boardTitle)
+                                </label>
+                                <input
+                                  type="text"
+                                  disabled={Boolean(savingStepsMode)}
+                                  value={st.boardTitle ?? ""}
+                                  onChange={(e) =>
+                                    handleUpdateDraftStep(sIdx, { boardTitle: e.target.value })
+                                  }
+                                  placeholder="VD: Bước 0: Phân tích đề bài"
+                                  className="w-full rounded-lg border border-slate-200/90 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-[#1D4ED8] disabled:bg-[#F8FAFC]"
+                                />
+                              </div>
+
+                              <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+                                <div className="space-y-1">
+                                  <label className="block text-[11px] font-semibold text-slate-600">
+                                    Công thức &amp; Lời giải trên bảng (KaTeX $...$)
+                                  </label>
+                                  <textarea
+                                    rows={3}
+                                    disabled={Boolean(savingStepsMode)}
+                                    value={st.boardLatex ?? ""}
+                                    onChange={(e) =>
+                                      handleUpdateDraftStep(sIdx, { boardLatex: e.target.value })
+                                    }
+                                    placeholder="Nhập nội dung và công thức KaTeX ($...$, $$...$$)..."
+                                    className="w-full rounded-lg border border-slate-200/90 bg-white px-3 py-2 text-xs font-mono text-slate-800 leading-relaxed outline-none focus:border-[#1D4ED8] resize-y disabled:bg-[#F8FAFC]"
+                                  />
+                                </div>
+
+                                <div className="space-y-1">
+                                  <label className="block text-[11px] font-semibold text-slate-600">
+                                    Lời thoại thầy đọc (Edge-TTS Nam Minh)
+                                  </label>
+                                  <textarea
+                                    rows={3}
+                                    disabled={Boolean(savingStepsMode)}
+                                    value={st.speech ?? ""}
+                                    onChange={(e) =>
+                                      handleUpdateDraftStep(sIdx, { speech: e.target.value })
+                                    }
+                                    placeholder="Viết tiếng Việt tự nhiên (không để ký hiệu LaTeX thô) để thầy Nam Minh đọc mượt..."
+                                    className="w-full rounded-lg border border-slate-200/90 bg-white px-3 py-2 text-xs text-slate-800 leading-relaxed outline-none focus:border-[#1D4ED8] resize-y disabled:bg-[#F8FAFC]"
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          disabled={Boolean(savingStepsMode)}
+                          onClick={() => {
+                            setEditingKey(null);
+                            setDraftSteps([]);
+                          }}
+                          className="px-3 py-2 rounded-lg border border-slate-200/90 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 cursor-pointer disabled:opacity-50"
+                        >
+                          Đóng
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={Boolean(savingStepsMode) || draftSteps.length === 0}
+                          onClick={() => handleSaveStepEditor(item, "text_only")}
+                          className="px-3.5 py-2 rounded-lg border border-slate-200/90 bg-white hover:bg-[#F8FAFC] text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer transition disabled:opacity-50"
+                        >
+                          {savingStepsMode === "text_only" ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1D4ED8]" />
+                          ) : (
+                            <Save className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                          )}
+                          <span>Lưu thay đổi (Chỉ cập nhật chữ)</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={Boolean(savingStepsMode) || draftSteps.length === 0}
+                          onClick={() => handleSaveStepEditor(item, "tts_only")}
+                          className="px-3.5 py-2 rounded-lg bg-[#1D4ED8] hover:bg-blue-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition disabled:opacity-50"
+                        >
+                          {savingStepsMode === "tts_only" ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>Đang thu âm lại MP3...</span>
+                            </>
+                          ) : (
+                            <>
+                              <Volume2 className="w-3.5 h-3.5" />
+                              <span>Lưu &amp; Thu âm lại MP3 (Nhanh)</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {errMsg && (
                     <div className="px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-[#DC2626]">
