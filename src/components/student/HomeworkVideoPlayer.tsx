@@ -1312,17 +1312,15 @@ function TeacherAnnotationsOverlay({
           const strokeWidth = isCurrent ? 2.2 : 1.65;
           const opacity = isCurrent ? 1 : 0.82;
 
-         if (ann.kind === "dashed_line") {
+       if (ann.kind === "dashed_line") {
             const x2 = ann.x2 ?? ann.x1;
             const y2 = ann.y2 ?? ann.y1;
             return (
               <motion.path
                 key={`${questionId}-ann-${ann.id}`}
                 d={`M ${ann.x1} ${ann.y1} L ${x2} ${y2}`}
-                pathLength={1}
-strokeDasharray={1}
-initial={{ strokeDashoffset: 1, opacity: 0.4 }}
-animate={{ strokeDashoffset: 0, opacity }}
+                initial={{ strokeDashoffset: 24, opacity: 0.35 }}
+                animate={{ strokeDashoffset: 0, opacity }}
                 transition={{ duration: 0.5, ease: "easeOut" }}
                 fill="none"
                 stroke={stroke}
@@ -1333,7 +1331,6 @@ animate={{ strokeDashoffset: 0, opacity }}
               />
             );
           }
-
         if (ann.kind === "solid_line") {
             const x2 = ann.x2 ?? ann.x1;
             const y2 = ann.y2 ?? ann.y1;
