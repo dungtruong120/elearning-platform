@@ -3,7 +3,7 @@ import crypto from "crypto";
 import { GoogleGenAI, Type } from "@google/genai";
 import { createClient } from "@supabase/supabase-js";
 import type {
-  AiDiagramElement,
+  AiImagePin,
   AiLessonStep,
   AiPenAction,
   AiQuestionDiagram,
@@ -13,42 +13,64 @@ import type {
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-type AiLessonStepWithNote = AiLessonStep & {
-  diagramNote?: string;
-};
-
 /* ------------------------------------------------------------------ */
-/* Cấu hình Edge-TTS (Node 20+ native WebSocket, giọng tự nhiên +20%)  */
+/* Cấu hình ElevenLabs (Ưu tiên giọng clone GV) & Edge-TTS Fallback    */
 /* ------------------------------------------------------------------ */
 
-const DEFAULT_VOICE = "vi-VN-NamMinhNeural";
-const DEFAULT_SPEECH_RATE = "+20%";
-const OUTPUT_FORMAT = "audio-24khz-48kbitrate-mono-mp3";
+const ELEVENLABS_MODEL_ID = "eleven_flash_v2_5";
+const ELEVENLABS_OUTPUT_FORMAT = "mp3_22050_32";
+const BYTES_PER_SEC_32KBPS = 4000;
+
+const DEFAULT_EDGE_VOICE = "vi-VN-NamMinhNeural";
+const DEFAULT_EDGE_SPEECH_RATE = "+20%";
+const EDGE_OUTPUT_FORMAT = "audio-24khz-48kbitrate-mono-mp3";
+const BYTES_PER_SEC_48KBPS = 6000;
 const TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
 const EDGE_CHROMIUM_FULL_VERSION = "130.0.2849.68";
 const SEC_MS_GEC_VERSION = `1-${EDGE_CHROMIUM_FULL_VERSION}`;
 const WINDOWS_EPOCH_OFFSET_SEC = 11644473600;
-const STEP_SAFETY_BUFFER_MS = 450;
-const BYTES_PER_SEC_48KBPS = 6000;
-const SILENT_FRAME_DURATION_MS = 24;
+
+const STEP_SAFETY_BUFFER_MS = 380;
 const PAUSE_TOKEN = "\uE000";
 
 /**
- * 1 khung câm hợp lệ MPEG-2 Layer III, 24kHz, 48kbps, Mono:
- * kích thước = floor(72 * 48000 / 24000) = 144 bytes = 24ms.
+ * 1 khung câm hợp lệ MPEG-2 Layer III, 22050Hz, 32kbps, Mono (khớp 100% ElevenLabs mp3_22050_32):
+ * kích thước = floor(72 * 32000 / 22050) = 104 bytes ≈ 26.122ms.
  */
-const SILENT_MP3_FRAME_24KHZ_48K = (() => {
-  const frame = Buffer.alloc(144, 0);
+const SILENT_FRAME_22KHZ_32K_MS = (576 / 22050) * 1000;
+const SILENT_MP3_FRAME_22KHZ_32K = (() => {
+  const frame = Buffer.alloc(104, 0);
   frame[0] = 0xff;
-  frame[1] = 0xf3;
-  frame[2] = 0x64;
-  frame[3] = 0xc4;
+  frame[1] = 0xf3; // MPEG-2, Layer III, no CRC
+  frame[2] = 0x40; // bitrate index 4 (32kbps), sample rate index 0 (22050Hz), pad 0
+  frame[3] = 0xc4; // Mono, original
   return frame;
 })();
 
-function createSilenceBuffer(durationMs: number): Buffer {
-  const frameCount = Math.max(1, Math.round(durationMs / SILENT_FRAME_DURATION_MS));
-  return Buffer.concat(Array.from({ length: frameCount }, () => SILENT_MP3_FRAME_24KHZ_48K));
+/**
+ * 1 khung câm hợp lệ MPEG-2 Layer III, 24000Hz, 48kbps, Mono (khớp 100% Edge-TTS 24kHz 48kbps):
+ * kích thước = floor(72 * 48000 / 24000) = 144 bytes = 24ms.
+ */
+const SILENT_FRAME_24KHZ_48K_MS = 24;
+const SILENT_MP3_FRAME_24KHZ_48K = (() => {
+  const frame = Buffer.alloc(144, 0);
+  frame[0] = 0xff;
+  frame[1] = 0xf3; // MPEG-2, Layer III, no CRC
+  frame[2] = 0x64; // bitrate index 6 (48kbps), sample rate index 1 (24000Hz), pad 0
+  frame[3] = 0xc4; // Mono, original
+  return frame;
+})();
+
+function createSilenceBuffer(
+  durationMs: number,
+  profile: "22050_32" | "24000_48"
+): Buffer {
+  if (profile === "22050_32") {
+    const count = Math.max(1, Math.round(durationMs / SILENT_FRAME_22KHZ_32K_MS));
+    return Buffer.concat(Array.from({ length: count }, () => SILENT_MP3_FRAME_22KHZ_32K));
+  }
+  const count = Math.max(1, Math.round(durationMs / SILENT_FRAME_24KHZ_48K_MS));
+  return Buffer.concat(Array.from({ length: count }, () => SILENT_MP3_FRAME_24KHZ_48K));
 }
 
 function generateSecMsGec(): string {
@@ -71,9 +93,10 @@ function escapeXml(text: string): string {
     .replace(/'/g, "&apos;");
 }
 
-/**
- * Phiên âm biểu thức toán đơn giản nằm bên trong tử/mẫu của `\frac{a}{b}`.
- */
+/* ------------------------------------------------------------------ */
+/* Chuẩn hóa phiên âm Toán tiếng Việt cho ElevenLabs & Edge-TTS        */
+/* ------------------------------------------------------------------ */
+
 function speakFractionPart(expr: string): string {
   let part = String(expr || "").trim();
   part = part.replace(/^\s*[-−]\s*/, "âm ");
@@ -93,16 +116,17 @@ function speakFractionPart(expr: string): string {
 }
 
 /**
- * Chuẩn hóa lời thoại tiếng Việt trước khi gửi sang Edge-TTS:
- * - Xóa sạch ngoặc vuông `[[` `]]` và đổi `|` thành dấu phẩy ngắt nhịp.
- * - Phiên âm chuẩn các cụm biến/ký hiệu toán (`y =`, `y(`, `x =`, `x \to`, `\pm\infty`, `\frac{a}{b}`...).
- * - Triệt tiêu hoàn toàn lỗi đọc lặp liền kề (VD: "y y bằng", "i i bằng", "x x bằng").
+ * Chuẩn hóa lời thoại tiếng Việt trước khi gửi sang ElevenLabs / Edge-TTS:
+ * - Dấu âm trước số (`-1`, `-2`, `(-2; 4)`...) -> `âm 1`, `âm 2` (tránh đọc thành "gạch ngang một").
+ * - Phiên âm chuẩn cụm toán học: `y =` -> `i bằng `, `y(` -> `i tại `, `x =` -> `ích bằng `,
+ *   `x \to` -> `ích tiến tới `, `\pm\infty` -> `cộng trừ vô cùng`, `\frac{a}{b}` -> `a phần b`.
+ * - Gộp sạch từ/biến lặp liền kề (`y y bằng`, `i i bằng`, `x x bằng`).
  */
 function normalizeVietnameseMathSpeech(text: string): string {
   let s = String(text || "");
   if (!s.trim()) return "";
 
-  // 1. Xóa sạch ngoặc vuông nhấn cũ `[[` `]]`, dấu `|` và ký hiệu bọc LaTeX `$`
+  // 1. Xóa ngoặc vuông nhấn cũ `[[` `]]`, dấu `|` và ký hiệu bọc LaTeX `$`
   s = s
     .replace(/\[\[/g, "")
     .replace(/\]\]/g, "")
@@ -115,7 +139,7 @@ function normalizeVietnameseMathSpeech(text: string): string {
   s = s.replace(dupWordRe, "$1$2");
   s = s.replace(dupWordRe, "$1$2");
 
-  // 3. Chuyển phân số `\dfrac{a}{b}` / `\frac{a}{b}` -> `a phần b` (hỗ trợ lồng nhau)
+  // 3. Phân số `\dfrac{a}{b}` / `\frac{a}{b}` -> `a phần b` (hỗ trợ lồng nhau)
   for (let pass = 0; pass < 4; pass++) {
     const next = s.replace(/\\d?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, (_, num, den) => {
       return ` ${speakFractionPart(num)} phần ${speakFractionPart(den)} `;
@@ -132,7 +156,7 @@ function normalizeVietnameseMathSpeech(text: string): string {
     .replace(/[-−]\s*\\infty|[-−]\s*∞/g, " âm vô cùng ")
     .replace(/\\infty|∞/g, " vô cùng ");
 
-  // 5. Phiên âm biến toán học đứng cạnh dấu bằng, ngoặc hàm hoặc mũi tên tiến tới
+  // 5. Biến đứng cạnh dấu toán / ngoặc hàm / mũi tên tiến tới
   s = s
     .replace(/(?<![a-zA-Z\p{L}])x\s*(?:\\to|\\rightarrow|->|→)/giu, " ích tiến tới ")
     .replace(/(?<![a-zA-Z\p{L}])y\s*(?:\\to|\\rightarrow|->|→)/giu, " i tiến tới ")
@@ -168,10 +192,15 @@ function normalizeVietnameseMathSpeech(text: string): string {
     .replace(/\\d?frac/g, " phân số ")
     .replace(/\\[a-zA-Z]+/g, " ")
     .replace(/[{}^_\\]/g, " ")
-    .replace(/(?<=\s)=(?=\s)/g, " bằng ")
-    .replace(/(?<=(?:bằng|tại|tiến tới))\s*[-−]\s*(\d+)/giu, " âm $1");
+    .replace(/(?<=\s)=(?=\s)/g, " bằng ");
 
-  // 7. Gộp lại các từ lặp liền kề & lặp đồng âm sau khi phiên âm (VD: "y i", "i i", "ích x")
+  // 7. Chuyển dấu âm trước số (`-1`, `-2`, `(-2; 4)`, `tại -1`, `bằng - 2`) -> `âm 1`, `âm 2`
+  s = s
+    .replace(/(?<=(?:bằng|tại|tiến tới|là|được|từ|đến|tới|khác))\s*[-−]\s*(\d+(?:[.,]\d+)?)/giu, " âm $1")
+    .replace(/(?<![\p{L}\d)\]])[-−](\d+(?:[.,]\d+)?)/gu, "âm $1")
+    .replace(/(\d+)\s+[-−]\s+(\d+)/g, "$1 trừ $2");
+
+  // 8. Gộp lại các từ lặp liền kề & lặp đồng âm sau phiên âm (VD: "y y", "y i", "i i", "ích x")
   s = s.replace(/\s+/g, " ").trim();
   s = s.replace(dupWordRe, "$1$2");
   s = s.replace(dupWordRe, "$1$2");
@@ -179,7 +208,6 @@ function normalizeVietnameseMathSpeech(text: string): string {
   s = s.replace(/(^|[\s,.;:!?()'"-])(?:x\s+ích|ích\s+x)(?=$|[\s,.;:!?()'"-])/giu, "$1ích");
   s = s.replace(dupWordRe, "$1$2");
 
-  // 8. Làm gọn khoảng trắng trước dấu câu
   return s
     .replace(/\s+([,.;:!?])/g, "$1")
     .replace(/,\s*,+/g, ", ")
@@ -190,45 +218,11 @@ function normalizeVietnameseMathSpeech(text: string): string {
 function estimateSpeechDurationMs(speech: string): number {
   const plain = normalizeVietnameseMathSpeech(speech);
   const words = plain.split(/\s+/).filter(Boolean).length;
-  // Tốc độ đọc +20% (~310ms/từ) + đệm an toàn 450ms
   return Math.max(2500, words * 310 + STEP_SAFETY_BUFFER_MS);
 }
 
-/**
- * Tạo SSML tự nhiên cho giọng Nam Minh (`vi-VN-NamMinhNeural`):
- * - TUYỆT ĐỐI KHÔNG dùng `pitch` hay `volume` (tránh méo âm sắc Neural Voice).
- * - Chỉ dùng `<prosody rate="+20%">` để giọng giảng nhanh gọn, dứt khoát.
- * - Chèn `<break time="240ms"/>` tại dấu câu để có nhịp thở tự nhiên.
- */
-function buildNaturalSsml(rawSpeech: string, voiceName: string = DEFAULT_VOICE): string {
-  const normalized = normalizeVietnameseMathSpeech(rawSpeech);
-  // Đánh dấu vị trí ngắt nhịp TRƯỚC escapeXml để không bao giờ chèn break sau ";" của &quot;/&amp;
-  const marked = normalized.replace(/([.,;:!?])(?=\s|$)/g, `$1${PAUSE_TOKEN}`);
-  const escaped = escapeXml(marked).replaceAll(PAUSE_TOKEN, '<break time="240ms"/>');
-
-  return (
-    `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="vi-VN">` +
-    `<voice name="${escapeXml(voiceName)}">` +
-    `<prosody rate="${DEFAULT_SPEECH_RATE}">${escaped}</prosody>` +
-    `</voice></speak>`
-  );
-}
-
-/**
- * SSML dự phòng đơn giản (không chứa `<break>`) nếu Edge ReadAloud từ chối thẻ break.
- */
-function buildSimpleFastSsml(rawSpeech: string, voiceName: string = DEFAULT_VOICE): string {
-  const normalized = normalizeVietnameseMathSpeech(rawSpeech);
-  return (
-    `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="vi-VN">` +
-    `<voice name="${escapeXml(voiceName)}">` +
-    `<prosody rate="${DEFAULT_SPEECH_RATE}">${escapeXml(normalized)}</prosody>` +
-    `</voice></speak>`
-  );
-}
-
 /* ------------------------------------------------------------------ */
-/* Đo chính xác thời lượng MP3 theo từng MPEG Audio Frame Header       */
+/* Đo & tách khung MPEG Audio chuẩn xác (MPEG-1 / MPEG-2 / MPEG-2.5)  */
 /* ------------------------------------------------------------------ */
 
 const BITRATE_MPEG1_L1 = [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448];
@@ -239,16 +233,24 @@ const BITRATE_MPEG2_L23 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 1
 
 const SAMPLE_RATES_BY_VERSION: Record<number, number[]> = {
   3: [44100, 48000, 32000], // MPEG 1
-  2: [22050, 24000, 16000], // MPEG 2
+  2: [22050, 24000, 16000], // MPEG 2 (ElevenLabs 22050Hz & Edge-TTS 24000Hz)
   0: [11025, 12000, 8000]   // MPEG 2.5
 };
 
-function measureMp3DurationMs(mp3Buffer: Buffer): number {
-  if (!mp3Buffer || mp3Buffer.length < 4) return 0;
+interface ParsedMpegFrame {
+  offset: number;
+  frameSize: number;
+  durationMs: number;
+  isInfoFrame: boolean;
+}
+
+function parseMpegAudioFrames(mp3Buffer: Buffer): ParsedMpegFrame[] {
+  if (!mp3Buffer || mp3Buffer.length < 4) return [];
 
   let offset = 0;
+  let limit = mp3Buffer.length;
 
-  // Bỏ qua ID3v2 header nếu có
+  // Bỏ qua ID3v2 header ở đầu file nếu có
   if (
     mp3Buffer.length >= 10 &&
     mp3Buffer[0] === 0x49 &&
@@ -264,11 +266,19 @@ function measureMp3DurationMs(mp3Buffer: Buffer): number {
     offset = Math.min(mp3Buffer.length, 10 + id3Size + hasFooter);
   }
 
-  let totalMs = 0;
-  let frameCount = 0;
+  // Bỏ qua ID3v1 tag 128 byte ở cuối file nếu có ("TAG")
+  if (
+    limit - offset >= 128 &&
+    mp3Buffer[limit - 128] === 0x54 &&
+    mp3Buffer[limit - 127] === 0x41 &&
+    mp3Buffer[limit - 126] === 0x47
+  ) {
+    limit -= 128;
+  }
 
-  while (offset + 4 <= mp3Buffer.length) {
-    // Kiểm tra 11-bit sync word (0xFF 0xE0)
+  const frames: ParsedMpegFrame[] = [];
+
+  while (offset + 4 <= limit) {
     if (mp3Buffer[offset] !== 0xff || (mp3Buffer[offset + 1] & 0xe0) !== 0xe0) {
       offset += 1;
       continue;
@@ -276,12 +286,14 @@ function measureMp3DurationMs(mp3Buffer: Buffer): number {
 
     const b1 = mp3Buffer[offset + 1];
     const b2 = mp3Buffer[offset + 2];
+    const b3 = mp3Buffer[offset + 3];
 
     const versionBits = (b1 >> 3) & 0x03; // 0=MPEG2.5, 1=reserved, 2=MPEG2, 3=MPEG1
     const layerBits = (b1 >> 1) & 0x03;   // 0=reserved, 1=LayerIII, 2=LayerII, 3=LayerI
     const bitrateIndex = (b2 >> 4) & 0x0f;
     const sampleRateIndex = (b2 >> 2) & 0x03;
     const padding = (b2 >> 1) & 0x01;
+    const channelMode = (b3 >> 6) & 0x03; // 3 = Mono
 
     if (
       versionBits === 1 ||
@@ -321,24 +333,154 @@ function measureMp3DurationMs(mp3Buffer: Buffer): number {
         ? Math.floor((12 * bitrateBps) / sampleRate + padding) * 4
         : Math.floor(((samplesPerFrame / 8) * bitrateBps) / sampleRate) + padding;
 
-    if (frameSize < 4 || offset + frameSize > mp3Buffer.length) {
+    if (frameSize < 4 || offset + frameSize > limit) {
       break;
     }
 
-    totalMs += (samplesPerFrame / sampleRate) * 1000;
-    frameCount += 1;
+    // Kiểm tra frame metadata Xing/Info/VBRI ở đầu luồng (không chứa âm thanh)
+    let isInfoFrame = false;
+    if (frames.length === 0 && layerBits === 1) {
+      const sideInfoLen =
+        versionBits === 3 ? (channelMode === 3 ? 17 : 32) : channelMode === 3 ? 9 : 17;
+      const xingOffset = offset + 4 + sideInfoLen;
+      if (xingOffset + 4 <= offset + frameSize) {
+        const tag = mp3Buffer.subarray(xingOffset, xingOffset + 4).toString("ascii");
+        if (tag === "Xing" || tag === "Info") isInfoFrame = true;
+      }
+      const vbriOffset = offset + 4 + 32;
+      if (!isInfoFrame && vbriOffset + 4 <= offset + frameSize) {
+        const tag = mp3Buffer.subarray(vbriOffset, vbriOffset + 4).toString("ascii");
+        if (tag === "VBRI") isInfoFrame = true;
+      }
+    }
+
+    frames.push({
+      offset,
+      frameSize,
+      durationMs: (samplesPerFrame / sampleRate) * 1000,
+      isInfoFrame
+    });
     offset += frameSize;
   }
 
-  if (frameCount === 0) {
-    return Math.round((mp3Buffer.length / BYTES_PER_SEC_48KBPS) * 1000);
+  return frames;
+}
+
+/**
+ * Gỡ bỏ ID3v2 / ID3v1 / Xing-Info header của từng đoạn MP3 trước khi ghép nối
+ * để trình duyệt tính chính xác 100% tổng độ dài file ghép và không bị tiếng tách ở điểm nối.
+ */
+function stripMp3MetadataFrames(mp3Buffer: Buffer): Buffer {
+  const frames = parseMpegAudioFrames(mp3Buffer);
+  const audioFrames = frames.filter((f) => !f.isInfoFrame);
+  if (audioFrames.length === 0) return mp3Buffer;
+  const first = audioFrames[0];
+  const last = audioFrames[audioFrames.length - 1];
+  return mp3Buffer.subarray(first.offset, last.offset + last.frameSize);
+}
+
+function measureMp3DurationMs(
+  mp3Buffer: Buffer,
+  fallbackBytesPerSec: number = BYTES_PER_SEC_32KBPS
+): number {
+  if (!mp3Buffer || mp3Buffer.length < 4) return 0;
+  const frames = parseMpegAudioFrames(mp3Buffer).filter((f) => !f.isInfoFrame);
+  if (frames.length === 0) {
+    return Math.round((mp3Buffer.length / fallbackBytesPerSec) * 1000);
   }
+  const totalMs = frames.reduce((sum, f) => sum + f.durationMs, 0);
   return Math.round(totalMs);
 }
 
 /* ------------------------------------------------------------------ */
-/* Gửi SSML qua Edge-TTS WebSocket                                     */
+/* TTS 1 (Ưu tiên): ElevenLabs REST API (Giọng Clone Giáo Viên)        */
 /* ------------------------------------------------------------------ */
+
+async function synthesizeElevenLabsChunk(
+  text: string,
+  apiKey: string,
+  voiceId: string,
+  timeoutMs: number = 18000
+): Promise<Buffer> {
+  const cleanText = normalizeVietnameseMathSpeech(text);
+  if (!cleanText) return Buffer.alloc(0);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const endpoint =
+      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}` +
+      `?output_format=${ELEVENLABS_OUTPUT_FORMAT}`;
+
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "xi-api-key": apiKey,
+        "Content-Type": "application/json",
+        Accept: "audio/mpeg"
+      },
+      body: JSON.stringify({
+        text: cleanText,
+        model_id: ELEVENLABS_MODEL_ID,
+        language_code: "vi",
+        voice_settings: {
+          stability: 0.48,
+          similarity_boost: 0.82,
+          style: 0.22,
+          use_speaker_boost: true
+        }
+      }),
+      signal: controller.signal
+    });
+
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => "");
+      throw new Error(`ElevenLabs HTTP ${res.status}: ${errBody.slice(0, 180)}`);
+    }
+
+    const rawBuf = Buffer.from(await res.arrayBuffer());
+    if (rawBuf.length === 0) {
+      throw new Error("ElevenLabs trả về buffer âm thanh rỗng.");
+    }
+    return stripMp3MetadataFrames(rawBuf);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* TTS 2 (Dự phòng tự động): Microsoft Edge-TTS (vi-VN-NamMinhNeural)  */
+/* ------------------------------------------------------------------ */
+
+function buildNaturalEdgeSsml(
+  rawSpeech: string,
+  voiceName: string = DEFAULT_EDGE_VOICE
+): string {
+  const normalized = normalizeVietnameseMathSpeech(rawSpeech);
+  const marked = normalized.replace(/([.,;:!?])(?=\s|$)/g, `$1${PAUSE_TOKEN}`);
+  const escaped = escapeXml(marked).replaceAll(PAUSE_TOKEN, '<break time="240ms"/>');
+
+  return (
+    `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="vi-VN">` +
+    `<voice name="${escapeXml(voiceName)}">` +
+    `<prosody rate="${DEFAULT_EDGE_SPEECH_RATE}">${escaped}</prosody>` +
+    `</voice></speak>`
+  );
+}
+
+function buildSimpleEdgeSsml(
+  rawSpeech: string,
+  voiceName: string = DEFAULT_EDGE_VOICE
+): string {
+  const normalized = normalizeVietnameseMathSpeech(rawSpeech);
+  return (
+    `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="vi-VN">` +
+    `<voice name="${escapeXml(voiceName)}">` +
+    `<prosody rate="${DEFAULT_EDGE_SPEECH_RATE}">${escapeXml(normalized)}</prosody>` +
+    `</voice></speak>`
+  );
+}
 
 async function sendSsmlToEdgeTts(ssmlBody: string, timeoutMs: number = 14000): Promise<Buffer> {
   const WS = globalThis.WebSocket;
@@ -377,7 +519,7 @@ async function sendSsmlToEdgeTts(ssmlBody: string, timeoutMs: number = 14000): P
         if (merged.length === 0) {
           reject(new Error("Edge-TTS không trả về dữ liệu âm thanh."));
         } else {
-          resolve(merged);
+          resolve(stripMp3MetadataFrames(merged));
         }
       }
     };
@@ -409,7 +551,7 @@ async function sendSsmlToEdgeTts(ssmlBody: string, timeoutMs: number = 14000): P
                     sentenceBoundaryEnabled: "false",
                     wordBoundaryEnabled: "false"
                   },
-                  outputFormat: OUTPUT_FORMAT
+                  outputFormat: EDGE_OUTPUT_FORMAT
                 }
               }
             }
@@ -433,9 +575,7 @@ async function sendSsmlToEdgeTts(ssmlBody: string, timeoutMs: number = 14000): P
       try {
         const data = event.data;
         if (typeof data === "string") {
-          if (data.includes("Path:turn.end")) {
-            finish();
-          }
+          if (data.includes("Path:turn.end")) finish();
           return;
         }
 
@@ -462,17 +602,11 @@ async function sendSsmlToEdgeTts(ssmlBody: string, timeoutMs: number = 14000): P
       } catch {}
     };
 
-    ws.onerror = () => {
-      finish(new Error("Kết nối WebSocket tới Edge-TTS gặp lỗi."));
-    };
-
+    ws.onerror = () => finish(new Error("Kết nối WebSocket tới Edge-TTS gặp lỗi."));
     ws.onclose = () => {
       if (!settled) {
-        if (audioChunks.length > 0) {
-          finish();
-        } else {
-          finish(new Error("Kết nối Edge-TTS bị đóng trước khi hoàn tất."));
-        }
+        if (audioChunks.length > 0) finish();
+        else finish(new Error("Kết nối Edge-TTS bị đóng trước khi hoàn tất."));
       }
     };
   });
@@ -480,18 +614,17 @@ async function sendSsmlToEdgeTts(ssmlBody: string, timeoutMs: number = 14000): P
 
 async function synthesizeEdgeTtsChunk(
   text: string,
-  voice: string = DEFAULT_VOICE,
+  voice: string = DEFAULT_EDGE_VOICE,
   timeoutMs: number = 14000
 ): Promise<Buffer> {
   const cleanText = normalizeVietnameseMathSpeech(text);
   if (!cleanText) return Buffer.alloc(0);
 
-  const naturalSsml = buildNaturalSsml(cleanText, voice);
+  const naturalSsml = buildNaturalEdgeSsml(cleanText, voice);
   try {
     return await sendSsmlToEdgeTts(naturalSsml, timeoutMs);
   } catch (naturalErr) {
-    // Dự phòng 1 lần với SSML không chứa <break> (vẫn giữ rate="+20%")
-    const simpleSsml = buildSimpleFastSsml(cleanText, voice);
+    const simpleSsml = buildSimpleEdgeSsml(cleanText, voice);
     try {
       return await sendSsmlToEdgeTts(simpleSsml, timeoutMs);
     } catch {
@@ -501,7 +634,69 @@ async function synthesizeEdgeTtsChunk(
 }
 
 /* ------------------------------------------------------------------ */
-/* Schema & Prompt biên kịch sư phạm Gemini 3.5 Flash Lite             */
+/* Tải ảnh đề gốc cho Gemini Vision (inlineData)                       */
+/* ------------------------------------------------------------------ */
+
+const MAX_VISION_IMAGE_BYTES = 5 * 1024 * 1024;
+
+function inferImageMimeType(url: string, contentTypeHeader?: string | null): string {
+  const ct = String(contentTypeHeader || "").split(";")[0].trim().toLowerCase();
+  if (ct.startsWith("image/")) return ct;
+  const cleanUrl = url.split("?")[0].toLowerCase();
+  if (cleanUrl.endsWith(".png")) return "image/png";
+  if (cleanUrl.endsWith(".webp")) return "image/webp";
+  if (cleanUrl.endsWith(".gif")) return "image/gif";
+  return "image/jpeg";
+}
+
+async function fetchImageAsInlinePart(
+  imageUrl?: string
+): Promise<{ inlineData: { mimeType: string; data: string } } | null> {
+  const clean = String(imageUrl || "").trim();
+  if (!clean) return null;
+
+  // Hỗ trợ trực tiếp ảnh dạng data URI
+  const dataMatch = clean.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/);
+  if (dataMatch) {
+    return {
+      inlineData: {
+        mimeType: dataMatch[1].toLowerCase(),
+        data: dataMatch[2].trim()
+      }
+    };
+  }
+
+  if (!/^https?:\/\//i.test(clean)) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+
+  try {
+    const res = await fetch(clean, {
+      method: "GET",
+      signal: controller.signal
+    });
+    if (!res.ok) return null;
+
+    const ab = await res.arrayBuffer();
+    if (ab.byteLength === 0 || ab.byteLength > MAX_VISION_IMAGE_BYTES) return null;
+
+    const mimeType = inferImageMimeType(clean, res.headers.get("content-type"));
+    const data = Buffer.from(ab).toString("base64");
+    return { inlineData: { mimeType, data } };
+  } catch (err) {
+    console.warn(
+      "[generate-ai-lesson] Không tải được ảnh gốc cho Gemini Vision:",
+      err instanceof Error ? err.message : err
+    );
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Schema & Prompt Gemini 3.5 Flash Lite (Vision + Prompt Highlights)  */
 /* ------------------------------------------------------------------ */
 
 const LESSON_RESPONSE_SCHEMA = {
@@ -510,49 +705,6 @@ const LESSON_RESPONSE_SCHEMA = {
     topicTag: {
       type: Type.STRING,
       description: "Chuyên đề ngắn gọn (2-5 từ), VD: Cực trị hàm số, Tiệm cận đồ thị, Thể tích khối chóp."
-    },
-    diagram: {
-      type: Type.OBJECT,
-      properties: {
-        type: {
-          type: Type.STRING,
-          enum: ["svg_vector", "image_overlay", "none"]
-        },
-        viewBox: { type: Type.STRING },
-        baseImageUrl: { type: Type.STRING },
-        elements: {
-          type: Type.ARRAY,
-          items: {
-            type: Type.OBJECT,
-            properties: {
-              id: { type: Type.STRING },
-              kind: {
-                type: Type.STRING,
-                enum: ["path", "line", "circle", "point", "label"]
-              },
-              d: { type: Type.STRING },
-              x1: { type: Type.NUMBER },
-              y1: { type: Type.NUMBER },
-              x2: { type: Type.NUMBER },
-              y2: { type: Type.NUMBER },
-              cx: { type: Type.NUMBER },
-              cy: { type: Type.NUMBER },
-              r: { type: Type.NUMBER },
-              x: { type: Type.NUMBER },
-              y: { type: Type.NUMBER },
-              text: { type: Type.STRING },
-              stroke: { type: Type.STRING },
-              strokeWidth: { type: Type.NUMBER },
-              dashed: { type: Type.BOOLEAN },
-              dashArray: { type: Type.STRING },
-              fill: { type: Type.STRING },
-              drawAtStep: { type: Type.INTEGER }
-            },
-            required: ["id", "kind"]
-          }
-        }
-      },
-      required: ["type", "elements"]
     },
     steps: {
       type: Type.ARRAY,
@@ -563,14 +715,41 @@ const LESSON_RESPONSE_SCHEMA = {
           boardTitle: { type: Type.STRING },
           boardLatex: { type: Type.STRING },
           speech: { type: Type.STRING },
+          promptHighlights: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description:
+              "1 đến 3 cụm từ hoặc biểu thức trích NGUYÊN VĂN từ đề bài gốc đang được khai thác ở bước này."
+          },
+          imagePins: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                xPercent: {
+                  type: Type.NUMBER,
+                  description: "Tọa độ ngang trên ảnh gốc theo phần trăm (0 đến 100)."
+                },
+                yPercent: {
+                  type: Type.NUMBER,
+                  description: "Tọa độ dọc trên ảnh gốc theo phần trăm (0 đến 100)."
+                },
+                label: {
+                  type: Type.STRING,
+                  description: "Nhãn chú thích ngắn gọn (tối đa 5 từ, có thể dùng $...$), VD: TCĐ: $x = -1$."
+                },
+                color: {
+                  type: Type.STRING,
+                  enum: ["blue", "red"]
+                }
+              },
+              required: ["xPercent", "yPercent", "label"]
+            }
+          },
           diagramNote: {
             type: Type.STRING,
             description:
-              "Chỉ dẫn trực quan ngắn gọn tối đa 10-14 từ (có thể dùng $...$) chỉ rõ chi tiết cần quan sát trên hình vẽ ở bước này."
-          },
-          highlightDiagramIds: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING }
+              "Chú thích ngắn gọn tối đa 10-14 từ (hỗ trợ $...$) đặt bên dưới ảnh gốc cho bước này."
           },
           penAction: {
             type: Type.OBJECT,
@@ -589,45 +768,41 @@ const LESSON_RESPONSE_SCHEMA = {
             required: ["type"]
           }
         },
-        required: ["stepIndex", "boardTitle", "boardLatex", "speech"]
+        required: ["stepIndex", "boardTitle", "boardLatex", "speech", "promptHighlights"]
       }
     }
   },
-  required: ["topicTag", "diagram", "steps"]
+  required: ["topicTag", "steps"]
 };
 
-const SYSTEM_PROMPT = `Bạn là thầy giáo chuyên luyện thi THPT Quốc Gia & ĐGNL HSA tại Trung tâm Tâm Chí Tài (TCT).
-Nhiệm vụ của bạn là biên kịch bài giảng bảng trắng tương tác (4 đến 6 bước) giúp học sinh hiểu sâu bản chất.
+const SYSTEM_PROMPT = `Bạn là giáo viên luyện thi THPT Quốc Gia & ĐGNL HSA tại Trung tâm Tâm Chí Tài (TCT).
+Nhiệm vụ của bạn là biên kịch bài giảng bảng trắng tương tác (4 đến 6 bước) súc tích, chuẩn xác, giúp học sinh hiểu rõ bản chất.
 
 QUY TẮC BẮT BUỘC:
-1. Giọng văn sư phạm chuẩn thầy giáo TCT: xưng "Thầy" - gọi "các em" (VD: "Thầy chào các em.", "Các em quan sát lên đề bài.", "Tại sao ta lại biến đổi như vậy?"). Tự nhiên, nhanh gọn, dứt khoát, tuyệt đối không dùng emoji.
-2. Lời thoại đọc (speech) chuẩn tiếng Việt tự nhiên cho giọng Nam Minh:
+1. ĐI THẲNG VÀO BÀI — CẤM CHÀO HỎI DÀI DÒNG:
+   - TUYỆT ĐỐI KHÔNG mở đầu bằng "Thầy chào các em", "Chào các em", "Các em quan sát lên đề bài", hay "Hôm nay thầy sẽ hướng dẫn...".
+   - Câu đầu tiên của Bước 0 phải đi thẳng vào việc phân tích dữ kiện giả thiết và câu hỏi trọng tâm (VD: "Đề bài hỏi giá trị cực tiểu, tức là tìm tung độ i cực tiểu chứ không phải hoành độ ích cực tiểu.").
+   - Giọng văn giảng bài dứt khoát, tự nhiên như thầy đang viết bảng trên lớp, tuyệt đối không dùng emoji.
+2. Lời thoại đọc (speech) tối ưu cho giọng đọc AI tiếng Việt (ElevenLabs / Edge-TTS):
    - TUYỆT ĐỐI KHÔNG chứa ký hiệu LaTeX thô (\\frac, \\sqrt, ^2, $, \\cdot, \\Leftrightarrow...), KHÔNG dùng ngoặc vuông [[...]] hay dấu gạch đứng |.
-   - Phiên âm hoàn toàn công thức sang tiếng Việt tự nhiên (VD: "i bằng hai ích trừ một phần ích cộng một", "ích tiến tới cộng trừ vô cùng", "ích bằng âm một").
-   - TUYỆT ĐỐI không lặp từ hoặc lặp tên biến cạnh nhau (không viết "y y bằng", "x x bằng").
-   - Dùng dấu phẩy (,) và dấu chấm (.) đúng nhịp giảng để giọng đọc ngắt nghỉ tự nhiên như người thật.
-3. Bước 0 (stepIndex = 0) LUÔN là "Bước 0: Phân tích đề bài":
-   - Chỉ ra chính xác cụm từ khóa quan trọng xuất hiện nguyên văn (phần chữ thường, không nằm trong $...$) trên đề bài gốc và điền vào penAction = { type: "circle" hoặc "underline", target: "prompt", highlightText: "<cụm từ khóa nguyên văn>", color: "#DC2626" }.
-   - Cảnh báo bẫy thường gặp và nêu định hướng giải tổng quát.
+   - Phiên âm chuẩn 100% sang tiếng Việt tự nhiên: đọc số âm là "âm một", "âm hai"; phân số là "a phần b"; biến toán học đọc là "i bằng...", "ích bằng...", "ích tiến tới cộng trừ vô cùng".
+   - TUYỆT ĐỐI không lặp từ hay lặp tên biến liền nhau (không viết "y y bằng", "x x bằng").
+   - Dùng dấu phẩy (,) và dấu chấm (.) tự nhiên để giọng đọc có nhịp ngắt rõ ràng.
+3. Gạch chân giả thiết trực tiếp trên đề bài gốc (promptHighlights):
+   - Ở MỖI bước giải, điền mảng promptHighlights gồm 1 đến 3 cụm từ hoặc biểu thức trích NGUYÊN VĂN từ đề bài gốc mà bước đó đang khai thác (VD: ["giá trị cực tiểu", "$y = x^3 - 3x^2 + 2$"] hoặc ["vuông tại $B$", "$SA = 2a$"]).
+   - Ở Bước 0 ("Bước 0: Phân tích giả thiết"), nêu rõ mục tiêu cần tìm, cảnh báo bẫy hay sai và hướng giải tổng quát.
 4. TÔN TRỌNG 100% LỜI GIẢI GIÁO VIÊN (teacherSolution):
-   - Nếu có teacherSolution, BẮT BUỘC giữ đúng phương pháp giải, công thức giải nhanh và mẹo của giáo viên.
-   - Chỉ tách thành 4 đến 6 bước nhỏ rõ ràng và giải thích rõ "Tại sao" ở từng phép biến đổi, tuyệt đối không tự ý đổi sang cách giải khác.
+   - Nếu có teacherSolution, BẮT BUỘC giữ nguyên phương pháp giải, công thức giải nhanh và mẹo của giáo viên.
+   - Chỉ chia thành 4 đến 6 bước mạch lạc và giải thích rõ "Tại sao" ở từng bước biến đổi, không tự đổi cách giải khác.
    - Ở bước cuối cùng chốt đáp án, đặt penAction = { type: "box", target: "board", color: "#DC2626" }.
 5. Công thức trên bảng (boardLatex):
-   - MỌI biểu thức toán học, biến số, phương trình, phân số, giới hạn trong boardLatex BẮT BUỘC bọc chuẩn trong $...$ hoặc $$...$$ (VD: $$y = \\dfrac{2x-1}{x+1}$$). Không bao giờ để lệnh LaTeX trần bên ngoài dấu $.
-6. Vẽ lại Đồ thị & Hình học bằng SVG nét mảnh có chú thích trực tiếp trên hình (0 Byte Egress):
-   - Với MỌI câu hỏi liên quan đến Đồ thị hàm số (bậc ba, bậc bốn, phân thức hữu tỉ (ax+b)/(cx+d), mũ/logarit), Hình học không gian, Hình học Oxyz hoặc sơ đồ cây xác suất:
-     + BẮT BUỘC tự dựng lại hình vẽ sắc nét bằng SVG (diagram.type = "svg_vector", viewBox = "0 0 360 280"), KỂ CẢ KHI ĐỀ BÀI CÓ ĐÍNH KÈM ẢNH GỐC (imageUrl).
-     + Chuẩn đề thi Sở:
-       * Trục tọa độ Ox, Oy: kind = "line", stroke = "#334155", strokeWidth = 1.2, kèm 2 mũi tên nhọn tam giác ở đầu trục (kind = "path", fill = "#334155", stroke = "none", strokeWidth = 0) và các nhãn kind = "label" cho "x", "y", "O".
-       * Đường cong đồ thị hoặc cạnh thấy hình không gian: stroke = "#1E293B", strokeWidth = 1.5, fill = "none".
-       * Đường tiệm cận đứng/ngang, đường gióng tọa độ, cạnh khuất: dashed = true, stroke = "#64748B", strokeWidth = 1.1.
-       * Điểm đặc biệt (cực trị, giao điểm trục, điểm đi qua): kind = "point", r = 3.5.
-       * Chú thích trực tiếp lên hình bằng kind = "label" đặt gọn cạnh từng chi tiết, VD: "TCĐ: x = -1", "TCN: y = 1", "M(-2; 4)", "(0; 2)".
-     + ĐỒNG BỘ TÔ SÁNG: Gắn chính xác id của đường tiệm cận, đường gióng, điểm đặc biệt và nhãn chữ tương ứng vào highlightDiagramIds của đúng bước đang giảng (VD: khi giảng "Bước 1: Xét tiệm cận đứng", gắn ["tcd-line", "tcd-label"] vào highlightDiagramIds để các phần tử đó lập tức sáng đỏ #DC2626 trên hình vẽ).
-     + Có thể kèm thêm diagramNote ngắn gọn (8-14 từ, dùng $...$) khi hữu ích.
-   - Chỉ đặt diagram.type = "image_overlay" (baseImageUrl = imageUrl, elements = []) nếu câu hỏi có ảnh chụp/biểu đồ phức tạp không thể dựng bằng SVG vector.
-   - Nếu câu hỏi thuần đại số/tính toán không cần hình vẽ: đặt diagram.type = "none", elements = [].`;
+   - MỌI biểu thức toán học, biến số, phương trình, phân số, giới hạn trong boardLatex BẮT BUỘC bọc trong $...$ hoặc $$...$$.
+   - Chia mỗi ý tính toán thành từng dòng rõ ràng (ngăn cách bằng xuống dòng \\n) để hiệu ứng viết tay từng dòng đẹp mắt và dễ theo dõi.
+6. GIỮ 100% ẢNH GỐC CỦA ĐỀ THI — KHÔNG VẼ LẠI SVG:
+   - TUYỆT ĐỐI KHÔNG tự bịa tọa độ vẽ lại hình SVG.
+   - Nếu câu hỏi có ảnh đề gốc được gửi kèm: hãy quan sát thật kỹ bức ảnh bằng thị giác (Vision), xác định chính xác tọa độ phần trăm (xPercent: 0..100 từ trái sang phải, yPercent: 0..100 từ trên xuống dưới) của các chi tiết quan trọng đang nhắc tới ở mỗi bước (đường tiệm cận, điểm cực trị, giao điểm trục, chân đường cao, góc vuông...) và trả về trong mảng imagePins (mỗi bước 0 đến 3 ghim thật chính xác, nhãn ngắn gọn tối đa 5 từ, color: "red" cho điểm nhấn chính hoặc "blue" cho tham chiếu).
+   - Kết hợp viết diagramNote ngắn gọn (8–14 từ, dùng $...$) phía dưới ảnh khi bước đó liên quan tới hình vẽ.
+   - Nếu câu hỏi KHÔNG có ảnh gốc: để imagePins = [] và không tạo diagramNote dư thừa.`;
 
 interface GenerateAiLessonRequest {
   mode?: "full" | "tts_only";
@@ -651,25 +826,10 @@ function sanitizeIdPart(raw: string): string {
 }
 
 /**
- * Ưu tiên tuyệt đối `svg_vector` (JSON ~1-2 KB, 0 byte Egress, tô sáng trực tiếp từng nét)
- * kể cả khi đề có ảnh gốc `imageUrl`. Chỉ fallback sang `image_overlay` nếu không có nét SVG.
+ * Giữ nguyên 100% ảnh gốc từ đề thi (không cho AI tự bịa nét vẽ SVG).
  */
-function normalizeDiagram(raw: any, imageUrl?: string): AiQuestionDiagram {
+function normalizeDiagram(imageUrl?: string): AiQuestionDiagram {
   const cleanImage = String(imageUrl || "").trim();
-  const rawType = raw?.type;
-  const elements = Array.isArray(raw?.elements) ? normalizeElements(raw.elements) : [];
-
-  if (rawType === "svg_vector" && elements.length > 0) {
-    return {
-      type: "svg_vector",
-      viewBox:
-        typeof raw?.viewBox === "string" && raw.viewBox.trim()
-          ? raw.viewBox.trim()
-          : "0 0 360 280",
-      elements
-    };
-  }
-
   if (cleanImage) {
     return {
       type: "image_overlay",
@@ -678,81 +838,43 @@ function normalizeDiagram(raw: any, imageUrl?: string): AiQuestionDiagram {
       elements: []
     };
   }
-
-  if (rawType === "image_overlay" && typeof raw?.baseImageUrl === "string" && raw.baseImageUrl.trim()) {
-    return {
-      type: "image_overlay",
-      viewBox:
-        typeof raw?.viewBox === "string" && raw.viewBox.trim()
-          ? raw.viewBox.trim()
-          : "0 0 360 280",
-      baseImageUrl: raw.baseImageUrl.trim(),
-      elements: []
-    };
-  }
-
   return { type: "none", viewBox: "0 0 360 280", elements: [] };
 }
 
-function normalizeElements(rawList: any[]): AiDiagramElement[] {
-  const allowedKinds = new Set(["path", "line", "circle", "point", "label"]);
-  const out: AiDiagramElement[] = [];
+function normalizePromptHighlights(raw: any): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const phrase = String(item || "").trim();
+    if (phrase.length < 2 || phrase.length > 96) continue;
+    const key = phrase.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(phrase);
+    if (out.length >= 4) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
 
-  rawList.forEach((item, idx) => {
-    if (!item || !allowedKinds.has(item.kind)) return;
-    const dashed = Boolean(item.dashed);
-    const hasExplicitNoStroke = item.stroke === "none" || item.strokeWidth === 0;
-    const el: AiDiagramElement = {
-      id: String(item.id || `el-${idx}`),
-      kind: item.kind,
-      stroke: hasExplicitNoStroke
-        ? "none"
-        : typeof item.stroke === "string" && item.stroke.trim()
-          ? item.stroke.trim()
-          : dashed
-            ? "#64748B"
-            : "#1E293B",
-      strokeWidth: hasExplicitNoStroke
-        ? 0
-        : typeof item.strokeWidth === "number" && item.strokeWidth > 0
-          ? Math.min(2.2, item.strokeWidth)
-          : dashed
-            ? 1.1
-            : 1.5,
-      dashed,
-      drawAtStep: typeof item.drawAtStep === "number" ? Math.max(0, Math.floor(item.drawAtStep)) : 0
-    };
-
-    if (typeof item.dashArray === "string" && item.dashArray.trim()) {
-      el.dashArray = item.dashArray.trim();
-    }
-    if (typeof item.onlyWhenHighlighted === "boolean") {
-      el.onlyWhenHighlighted = item.onlyWhenHighlighted;
-    }
-    if (typeof item.d === "string") el.d = item.d;
-    if (typeof item.x1 === "number") el.x1 = item.x1;
-    if (typeof item.y1 === "number") el.y1 = item.y1;
-    if (typeof item.x2 === "number") el.x2 = item.x2;
-    if (typeof item.y2 === "number") el.y2 = item.y2;
-    if (typeof item.cx === "number") el.cx = item.cx;
-    if (typeof item.cy === "number") el.cy = item.cy;
-    if (item.kind === "point") {
-      el.r =
-        typeof item.r === "number" && item.r > 0
-          ? Math.min(4.5, Math.max(2.5, item.r))
-          : 3.5;
-    } else if (typeof item.r === "number") {
-      el.r = item.r;
-    }
-    if (typeof item.x === "number") el.x = item.x;
-    if (typeof item.y === "number") el.y = item.y;
-    if (typeof item.text === "string") el.text = item.text;
-    if (typeof item.fill === "string") el.fill = item.fill;
-
-    out.push(el);
-  });
-
-  return out;
+function normalizeImagePins(raw: any, hasImage: boolean): AiImagePin[] | undefined {
+  if (!hasImage || !Array.isArray(raw)) return undefined;
+  const out: AiImagePin[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const x = Number(item.xPercent);
+    const y = Number(item.yPercent);
+    const label = String(item.label || "").trim().slice(0, 48);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !label) continue;
+    out.push({
+      xPercent: Math.min(96, Math.max(4, Math.round(x * 10) / 10)),
+      yPercent: Math.min(96, Math.max(4, Math.round(y * 10) / 10)),
+      label,
+      color: item.color === "red" ? "red" : "blue"
+    });
+    if (out.length >= 4) break;
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 function normalizePenAction(raw: any, stepIndex: number): AiPenAction | undefined {
@@ -773,59 +895,148 @@ function normalizePenAction(raw: any, stepIndex: number): AiPenAction | undefine
 }
 
 /**
+ * Thử thu âm toàn bộ các bước bằng một nhà cung cấp duy nhất để giữ đồng nhất
+ * chất giọng và thông số codec MP3 (sample rate + bitrate) trên toàn bộ câu hỏi.
+ */
+async function synthesizeAllStepsWithProvider(params: {
+  speeches: string[];
+  provider: "elevenlabs" | "edge_tts";
+  elevenLabsApiKey?: string;
+  elevenLabsVoiceId?: string;
+  edgeVoiceName: string;
+}): Promise<{ chunks: Buffer[]; stepDurationsMs: number[] }> {
+  const { speeches, provider, elevenLabsApiKey, elevenLabsVoiceId, edgeVoiceName } = params;
+  const chunks: Buffer[] = [];
+  const stepDurationsMs: number[] = [];
+  const silenceProfile = provider === "elevenlabs" ? "22050_32" : "24000_48";
+  const fallbackBps = provider === "elevenlabs" ? BYTES_PER_SEC_32KBPS : BYTES_PER_SEC_48KBPS;
+
+  for (let i = 0; i < speeches.length; i++) {
+    const cleanSpeech = speeches[i];
+    if (!cleanSpeech) {
+      const sil = createSilenceBuffer(2500, silenceProfile);
+      chunks.push(sil);
+      stepDurationsMs.push(measureMp3DurationMs(sil, fallbackBps));
+      continue;
+    }
+
+    const speechBuf =
+      provider === "elevenlabs"
+        ? await synthesizeElevenLabsChunk(
+            cleanSpeech,
+            elevenLabsApiKey as string,
+            elevenLabsVoiceId as string
+          )
+        : await synthesizeEdgeTtsChunk(cleanSpeech, edgeVoiceName);
+
+    const exactAudioMs = measureMp3DurationMs(speechBuf, fallbackBps);
+    const desiredStepMs = Math.max(2200, exactAudioMs + STEP_SAFETY_BUFFER_MS);
+    const silenceNeededMs = Math.max(STEP_SAFETY_BUFFER_MS, desiredStepMs - exactAudioMs);
+    const silenceBuf = createSilenceBuffer(silenceNeededMs, silenceProfile);
+    const exactSilenceMs = measureMp3DurationMs(silenceBuf, fallbackBps);
+
+    chunks.push(speechBuf, silenceBuf);
+    stepDurationsMs.push(exactAudioMs + exactSilenceMs);
+  }
+
+  return { chunks, stepDurationsMs };
+}
+
+/**
  * Dùng chung cho cả mode="full" và mode="tts_only":
- * - Chuẩn hóa lời thoại bằng `normalizeVietnameseMathSpeech` (không lặp "y y", không đọc ngọng).
- * - Thu âm từng bước bằng Edge-TTS (`rate="+20%"`, không `pitch`/`volume`, ngắt nghỉ `<break time="240ms"/>`).
- * - Đo chính xác thời lượng từng MPEG frame (`measureMp3DurationMs`) + đệm an toàn 450ms để không cắt ngang câu.
- * - Ghép 1 file MP3 duy nhất và upload lên Supabase Storage bucket "exam-media".
+ * 1. Ưu tiên thu âm giọng clone giáo viên qua ElevenLabs (`eleven_flash_v2_5`, `mp3_22050_32`).
+ * 2. Nếu chưa có key hoặc hết quota / lỗi ElevenLabs -> tự động fallback Edge-TTS (`vi-VN-NamMinhNeural`).
+ * 3. Đo thời lượng chính xác từng MPEG Audio Frame + đệm 380ms để tuyệt đối không cắt ngang giọng đọc.
+ * 4. Ghép thành 1 file `.mp3` duy nhất và upload lên Supabase Storage bucket `"exam-media"`.
  */
 async function synthesizeStepsAndUploadAudio(params: {
   examId: string;
   questionId: string;
   questionLabel: string;
-  voiceName: string;
+  edgeVoiceName: string;
   rawSteps: any[];
+  hasBaseImage: boolean;
   preserveSpeechRaw?: boolean;
 }): Promise<{
-  steps: AiLessonStepWithNote[];
+  steps: AiLessonStep[];
   totalDurationMs: number;
   audioUrl: string;
+  usedVoiceName: string;
+  ttsProvider: "elevenlabs" | "edge_tts" | "none";
 }> {
-  const { examId, questionId, questionLabel, voiceName, rawSteps, preserveSpeechRaw } = params;
-  const synthesizedChunks: Buffer[] = [];
-  let ttsAvailable = true;
-  let cursorMs = 0;
-  const finalizedSteps: AiLessonStepWithNote[] = [];
+  const {
+    examId,
+    questionId,
+    questionLabel,
+    edgeVoiceName,
+    rawSteps,
+    hasBaseImage,
+    preserveSpeechRaw
+  } = params;
 
-  for (let i = 0; i < rawSteps.length; i++) {
-    const st = rawSteps[i];
-    const rawSpeech = String(st?.speech || "").trim();
-    const ttsSpeech = normalizeVietnameseMathSpeech(rawSpeech);
-    let stepDurationMs = estimateSpeechDurationMs(ttsSpeech || rawSpeech);
+  const elevenLabsApiKey = process.env.ELEVENLABS_API_KEY?.trim() || "";
+  const elevenLabsVoiceId = process.env.ELEVENLABS_VOICE_ID?.trim() || "";
 
-    if (ttsAvailable && ttsSpeech) {
-      try {
-        const chunkBuf = await synthesizeEdgeTtsChunk(ttsSpeech, voiceName);
-        const exactAudioMs = measureMp3DurationMs(chunkBuf);
-        const desiredStepMs = Math.max(2500, exactAudioMs + STEP_SAFETY_BUFFER_MS);
-        const silenceNeededMs = Math.max(STEP_SAFETY_BUFFER_MS, desiredStepMs - exactAudioMs);
-        const silenceBuf = createSilenceBuffer(silenceNeededMs);
-        const exactSilenceMs = measureMp3DurationMs(silenceBuf);
+  const normalizedSpeeches = rawSteps.map((st) =>
+    normalizeVietnameseMathSpeech(String(st?.speech || "").trim())
+  );
 
-        stepDurationMs = exactAudioMs + exactSilenceMs;
-        synthesizedChunks.push(chunkBuf, silenceBuf);
-      } catch (ttsErr) {
-        console.warn(
-          `[generate-ai-lesson] Edge-TTS fallback cho ${questionLabel} (bước ${i}):`,
-          ttsErr instanceof Error ? ttsErr.message : ttsErr
-        );
-        ttsAvailable = false;
-        synthesizedChunks.length = 0;
-      }
+  let mergedChunks: Buffer[] = [];
+  let stepDurationsMs: number[] = [];
+  let ttsProvider: "elevenlabs" | "edge_tts" | "none" = "none";
+  let usedVoiceName = edgeVoiceName;
+
+  // 1. Ưu tiên ElevenLabs giọng clone giáo viên
+  if (elevenLabsApiKey && elevenLabsVoiceId) {
+    try {
+      const result = await synthesizeAllStepsWithProvider({
+        speeches: normalizedSpeeches,
+        provider: "elevenlabs",
+        elevenLabsApiKey,
+        elevenLabsVoiceId,
+        edgeVoiceName
+      });
+      mergedChunks = result.chunks;
+      stepDurationsMs = result.stepDurationsMs;
+      ttsProvider = "elevenlabs";
+      usedVoiceName = elevenLabsVoiceId;
+    } catch (elErr) {
+      console.warn(
+        `[generate-ai-lesson] ElevenLabs fallback sang Edge-TTS cho ${questionLabel}:`,
+        elErr instanceof Error ? elErr.message : elErr
+      );
     }
+  }
 
+  // 2. Fallback tự động sang Microsoft Edge-TTS (`vi-VN-NamMinhNeural`)
+  if (ttsProvider === "none") {
+    try {
+      const result = await synthesizeAllStepsWithProvider({
+        speeches: normalizedSpeeches,
+        provider: "edge_tts",
+        edgeVoiceName
+      });
+      mergedChunks = result.chunks;
+      stepDurationsMs = result.stepDurationsMs;
+      ttsProvider = "edge_tts";
+      usedVoiceName = edgeVoiceName;
+    } catch (edgeErr) {
+      console.warn(
+        `[generate-ai-lesson] Edge-TTS cũng gặp lỗi cho ${questionLabel}, dùng bộ đếm thời gian ước lượng:`,
+        edgeErr instanceof Error ? edgeErr.message : edgeErr
+      );
+      stepDurationsMs = normalizedSpeeches.map((sp) => estimateSpeechDurationMs(sp));
+      ttsProvider = "none";
+    }
+  }
+
+  let cursorMs = 0;
+  const finalizedSteps: AiLessonStep[] = rawSteps.map((st, i) => {
+    const rawSpeech = String(st?.speech || "").trim();
+    const ttsSpeech = normalizedSpeeches[i];
+    const durationMs = stepDurationsMs[i] ?? estimateSpeechDurationMs(ttsSpeech || rawSpeech);
     const startMs = cursorMs;
-    const endMs = cursorMs + stepDurationMs;
+    const endMs = cursorMs + durationMs;
     cursorMs = endMs;
 
     const diagramNote =
@@ -833,26 +1044,28 @@ async function synthesizeStepsAndUploadAudio(params: {
         ? st.diagramNote.trim()
         : undefined;
 
-    finalizedSteps.push({
+    return {
       stepIndex: i,
       startMs,
       endMs,
       boardTitle: String(
-        st?.boardTitle || (i === 0 ? "Bước 0: Phân tích đề bài" : `Bước ${i}`)
+        st?.boardTitle || (i === 0 ? "Bước 0: Phân tích giả thiết" : `Bước ${i}`)
       ).trim(),
       boardLatex: String(st?.boardLatex || "").trim(),
       speech: preserveSpeechRaw ? rawSpeech : ttsSpeech,
+      promptHighlights: normalizePromptHighlights(st?.promptHighlights),
+      imagePins: normalizeImagePins(st?.imagePins, hasBaseImage),
       diagramNote,
       highlightDiagramIds: Array.isArray(st?.highlightDiagramIds)
         ? st.highlightDiagramIds.map((x: any) => String(x)).filter(Boolean)
         : undefined,
       penAction: normalizePenAction(st?.penAction, i)
-    });
-  }
+    };
+  });
 
   let audioUrl = "";
-  if (ttsAvailable && synthesizedChunks.length > 0) {
-    const finalMp3Buffer = Buffer.concat(synthesizedChunks);
+  if (ttsProvider !== "none" && mergedChunks.length > 0) {
+    const finalMp3Buffer = Buffer.concat(mergedChunks);
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
@@ -897,7 +1110,9 @@ async function synthesizeStepsAndUploadAudio(params: {
   return {
     steps: finalizedSteps,
     totalDurationMs: Math.max(cursorMs, 3000),
-    audioUrl
+    audioUrl,
+    usedVoiceName,
+    ttsProvider
   };
 }
 
@@ -911,7 +1126,7 @@ export async function POST(req: NextRequest) {
     const mode = body.mode === "tts_only" ? "tts_only" : "full";
 
     /* -------------------------------------------------------------- */
-    /* CHẾ ĐỘ 1: tts_only (Bỏ qua Gemini, chỉ thu âm lại Edge-TTS)    */
+    /* CHẾ ĐỘ 1: tts_only (Bỏ qua Gemini, chỉ thu âm lại MP3 siêu tốc)*/
     /* -------------------------------------------------------------- */
     if (mode === "tts_only") {
       const existingLesson = body.existingLesson;
@@ -923,9 +1138,8 @@ export async function POST(req: NextRequest) {
       const questionLabel = String(
         body.questionLabel || existingLesson?.questionLabel || `Câu ${questionNumber}`
       ).trim();
-      const voiceName =
-        String(body.voiceName || existingLesson?.voiceName || DEFAULT_VOICE).trim() ||
-        DEFAULT_VOICE;
+      const edgeVoiceName =
+        String(body.voiceName || DEFAULT_EDGE_VOICE).trim() || DEFAULT_EDGE_VOICE;
 
       if (
         !examId ||
@@ -943,21 +1157,25 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const { steps, totalDurationMs, audioUrl } = await synthesizeStepsAndUploadAudio({
-        examId,
-        questionId,
-        questionLabel,
-        voiceName,
-        rawSteps: existingLesson.steps,
-        preserveSpeechRaw: true
-      });
+      const hasBaseImage = Boolean(existingLesson.diagram?.baseImageUrl);
+      const { steps, totalDurationMs, audioUrl, usedVoiceName, ttsProvider } =
+        await synthesizeStepsAndUploadAudio({
+          examId,
+          questionId,
+          questionLabel,
+          edgeVoiceName,
+          rawSteps: existingLesson.steps,
+          hasBaseImage,
+          preserveSpeechRaw: true
+        });
 
       const updatedLesson: AiQuestionLesson = {
         ...existingLesson,
         questionId,
         questionNumber,
         questionLabel,
-        voiceName,
+        voiceName: usedVoiceName,
+        ttsProvider,
         audioUrl,
         totalDurationMs,
         steps,
@@ -968,7 +1186,7 @@ export async function POST(req: NextRequest) {
     }
 
     /* -------------------------------------------------------------- */
-    /* CHẾ ĐỘ 2: full (Gemini 3.5 Flash Lite + Edge-TTS Nam Minh +20%)*/
+    /* CHẾ ĐỘ 2: full (Gemini 3.5 Flash Lite Vision + ElevenLabs TTS) */
     /* -------------------------------------------------------------- */
     const examId = String(body.examId || "").trim();
     const questionId = String(body.questionId || "").trim();
@@ -979,7 +1197,7 @@ export async function POST(req: NextRequest) {
     const correctAnswer = body.correctAnswer ? String(body.correctAnswer).trim() : undefined;
     const teacherSolution = body.teacherSolution ? String(body.teacherSolution).trim() : undefined;
     const imageUrl = body.imageUrl ? String(body.imageUrl).trim() : undefined;
-    const voiceName = String(body.voiceName || DEFAULT_VOICE).trim() || DEFAULT_VOICE;
+    const edgeVoiceName = String(body.voiceName || DEFAULT_EDGE_VOICE).trim() || DEFAULT_EDGE_VOICE;
 
     if (!examId || !questionId || !promptHtml) {
       return NextResponse.json(
@@ -998,6 +1216,9 @@ export async function POST(req: NextRequest) {
 
     const ai = new GoogleGenAI({ apiKey: geminiApiKey });
 
+    // Nếu câu hỏi có ảnh đề gốc -> tải ảnh gửi kèm Gemini Vision để đặt ghim tọa độ chính xác
+    const visionImagePart = imageUrl ? await fetchImageAsInlinePart(imageUrl) : null;
+
     const optionsBlock =
       options.length > 0
         ? options.map((o) => `${o.key}. ${o.textHtml}`).join("\n")
@@ -1005,25 +1226,34 @@ export async function POST(req: NextRequest) {
 
     const userPrompt = [
       `THÔNG TIN CÂU HỎI (${questionLabel}):`,
-      `Đề bài: ${promptHtml}`,
+      `Đề bài gốc: ${promptHtml}`,
       `Các phương án:\n${optionsBlock}`,
       correctAnswer ? `Đáp án đúng: ${correctAnswer}` : "Đáp án đúng: (tự xác định chính xác)",
       imageUrl
-        ? `Ảnh gốc từ đề thi (imageUrl): ${imageUrl} (Nếu là đồ thị hàm số, hình học không gian hay Oxyz thì HÃY DỰNG LẠI BẰNG svg_vector viewBox="0 0 360 280" có chú thích trực tiếp như TCĐ/TCN/tọa độ điểm và gắn highlightDiagramIds; chỉ dùng image_overlay nếu ảnh không thể vẽ vector)`
-        : "Ảnh gốc từ đề thi: Không có (Nếu câu thuộc đồ thị hàm số, hình học không gian, Oxyz hoặc xác suất thì dựng bằng svg_vector nét mảnh chuẩn đề thi Sở)",
+        ? visionImagePart
+          ? "Ảnh gốc đề thi: ĐÃ ĐÍNH KÈM TRONG MESSAGE NÀY. Hãy đọc kỹ hình ảnh và trả về tọa độ imagePins (xPercent, yPercent 0..100, label ngắn gọn, color red/blue) + diagramNote cho các bước liên quan. TUYỆT ĐỐI không vẽ lại SVG."
+          : `Ảnh gốc đề thi (${imageUrl}): Không tải được ảnh để đọc tọa độ, hãy để imagePins=[] và chỉ viết diagramNote ngắn gọn.`
+        : "Ảnh gốc đề thi: Không có (để imagePins=[]).",
       teacherSolution
         ? `LỜI GIẢI & MẸO CỦA GIÁO VIÊN (BẮT BUỘC BÁM SÁT 100%):\n${teacherSolution}`
         : "Lời giải giáo viên: Chưa có, hãy giải theo phương pháp chuẩn sách giáo khoa THPT dễ hiểu nhất.",
       "",
-      "Hãy xuất JSON gồm topicTag, diagram và 4 đến 6 steps đúng chuẩn sư phạm, lời thoại speech thuần tiếng Việt tự nhiên (không có [[...]], không lặp từ, không LaTeX thô)."
+      "Hãy xuất JSON gồm topicTag và 4 đến 6 steps. KHÔNG chào hỏi ở đầu câu, vào thẳng phân tích giả thiết, điền đầy đủ promptHighlights nguyên văn từ đề bài ở mỗi bước và phiên âm speech chuẩn tiếng Việt tự nhiên."
     ].join("\n\n");
+
+    const contentParts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
+      { text: userPrompt }
+    ];
+    if (visionImagePart) {
+      contentParts.push(visionImagePart);
+    }
 
     const response = await ai.models.generateContent({
       model: "gemini-3.5-flash-lite",
-      contents: userPrompt,
+      contents: [{ role: "user", parts: contentParts }],
       config: {
         systemInstruction: SYSTEM_PROMPT,
-        temperature: 0.3,
+        temperature: 0.25,
         responseMimeType: "application/json",
         responseSchema: LESSON_RESPONSE_SCHEMA
       }
@@ -1053,13 +1283,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { steps, totalDurationMs, audioUrl } = await synthesizeStepsAndUploadAudio({
-      examId,
-      questionId,
-      questionLabel,
-      voiceName,
-      rawSteps
-    });
+    const { steps, totalDurationMs, audioUrl, usedVoiceName, ttsProvider } =
+      await synthesizeStepsAndUploadAudio({
+        examId,
+        questionId,
+        questionLabel,
+        edgeVoiceName,
+        rawSteps,
+        hasBaseImage: Boolean(imageUrl && visionImagePart)
+      });
 
     const lesson: AiQuestionLesson = {
       questionId,
@@ -1071,9 +1303,10 @@ export async function POST(req: NextRequest) {
       correctAnswer,
       teacherSolution,
       audioUrl,
-      voiceName,
+      voiceName: usedVoiceName,
+      ttsProvider,
       totalDurationMs,
-      diagram: normalizeDiagram(parsed?.diagram, imageUrl),
+      diagram: normalizeDiagram(imageUrl),
       steps,
       updatedAt: new Date().toISOString()
     };
