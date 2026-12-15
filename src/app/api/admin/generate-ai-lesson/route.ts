@@ -1373,16 +1373,50 @@ export async function POST(req: NextRequest) {
       contentParts.push(visionImagePart);
     }
 
-    const response = await ai.models.generateContent({
-      model: "gemini-3.5-flash-lite",
-      contents: [{ role: "user", parts: contentParts }],
-      config: {
-        systemInstruction: SYSTEM_PROMPT,
-        temperature: 0.25,
-        responseMimeType: "application/json",
-        responseSchema: LESSON_RESPONSE_SCHEMA
+    const candidateModels = [
+      "gemini-3.5-flash-lite",
+      "gemini-3.1-flash-lite",
+      "gemini-3.8-flash"
+    ];
+
+    let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
+    let lastModelError: unknown = null;
+
+    for (const modelName of candidateModels) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          response = await ai.models.generateContent({
+            model: modelName,
+            contents: [{ role: "user", parts: contentParts }],
+            config: {
+              systemInstruction: SYSTEM_PROMPT,
+              temperature: 0.25,
+              responseMimeType: "application/json",
+              responseSchema: LESSON_RESPONSE_SCHEMA
+            }
+          });
+          break;
+        } catch (err) {
+          lastModelError = err;
+          const errMsg = err instanceof Error ? err.message : String(err || "");
+          const isTransient = /503|429|404|UNAVAILABLE|overloaded|high demand|RESOURCE_EXHAUSTED|not found/i.test(
+            errMsg
+          );
+          if (!isTransient) {
+            throw err;
+          }
+          // Chờ 1 giây rồi thử lại; nếu lần 2 vẫn bận thì tự nhảy sang model dự phòng tiếp theo
+          await new Promise((r) => setTimeout(r, 1000));
+        }
       }
-    });
+      if (response) break;
+    }
+
+    if (!response) {
+      throw lastModelError instanceof Error
+        ? lastModelError
+        : new Error("Các máy chủ Gemini hiện đang quá tải, vui lòng thử lại sau ít giây.");
+    }
 
     const rawText = response.text?.trim();
     if (!rawText) {
