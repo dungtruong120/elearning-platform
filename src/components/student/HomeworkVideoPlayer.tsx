@@ -34,6 +34,21 @@ import type {
   VirtualTimelineSegment
 } from "@/types/ai-lesson";
 
+/** Kiểu mở rộng nội bộ tương thích ngược 100% với `src/types/ai-lesson.ts`. */
+interface StatementVerdict {
+  key: string;
+  isTrue: boolean;
+}
+
+type StudioDiagramElement = Omit<AiDiagramElement, "kind"> & {
+  kind: AiDiagramElement["kind"] | "arrow" | "polyline";
+  points?: string;
+};
+
+type StudioLessonStep = AiLessonStep & {
+  statementVerdicts?: StatementVerdict[];
+};
+
 /* ------------------------------------------------------------------ */
 /* Props                                                               */
 /* ------------------------------------------------------------------ */
@@ -95,14 +110,72 @@ function formatSpeed(s: number): string {
   return s === 1 ? "1.0x" : s + "x";
 }
 
-/** Làm sạch ký hiệu nhấn cũ `[[...]]` hoặc `|` (nếu có từ bài giảng cũ) khi hiển thị phụ đề. */
+/** Làm sạch thẻ `<break .../>`, ký hiệu nhấn cũ `[[...]]` hoặc `|` khi hiển thị phụ đề. */
 function cleanSpeechForDisplay(raw?: string): string {
   if (!raw) return "";
   return String(raw)
+    .replace(/<\s*break\b[^>]*\/?>/gi, " ")
     .replace(/\[\[([\s\S]*?)\]\]/g, "$1")
     .replace(/\s*\|\s*/g, ", ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function normalizeOptionKey(raw: string): string {
+  return String(raw || "")
+    .trim()
+    .replace(/[.)\s]+$/g, "");
+}
+
+/**
+ * Nhận diện dạng câu hỏi Trắc nghiệm Đúng / Sai (`a, b, c, d` hoặc mệnh đề dài)
+ * để hiển thị danh sách mệnh đề kèm huy hiệu ĐÚNG / SAI thay vì gạch ngang đoạn văn dài.
+ */
+function isTrueFalseQuestion(lesson?: AiQuestionLesson): boolean {
+  if (!lesson || !Array.isArray(lesson.options) || lesson.options.length === 0) return false;
+
+  const hasExplicitVerdicts = lesson.steps.some((st) => {
+    const verdicts = (st as StudioLessonStep).statementVerdicts;
+    return Array.isArray(verdicts) && verdicts.length > 0;
+  });
+  if (hasExplicitVerdicts) return true;
+
+  const cleanKeys = lesson.options.map((o) => normalizeOptionKey(o.key));
+  if (cleanKeys.length >= 2 && cleanKeys.every((k) => /^[a-h]$/.test(k))) {
+    return true;
+  }
+
+  const cleanAns = String(lesson.correctAnswer || "").trim();
+  if (/^[ĐSđsTFtf,\s;-]{2,}$/.test(cleanAns) && !/^[A-H]$/i.test(cleanAns)) {
+    return true;
+  }
+
+  const hasLongStatement = lesson.options.some((o) => String(o.textHtml || "").trim().length > 65);
+  const isSingleMcqAnswer = /^[A-H]$/.test(cleanAns);
+  return hasLongStatement && !isSingleMcqAnswer;
+}
+
+/** Dự phòng tách chuỗi đáp án dạng `ĐSĐS` / `TFTT` cho dữ liệu Đúng/Sai cũ chưa có `statementVerdicts`. */
+function parseFallbackTrueFalseMap(lesson: AiQuestionLesson): Map<string, boolean> {
+  const out = new Map<string, boolean>();
+  const cleanAns = String(lesson.correctAnswer || "").trim();
+  const options = lesson.options ?? [];
+  if (!cleanAns || options.length === 0) return out;
+
+  const tokens = cleanAns
+    .toUpperCase()
+    .replace(/[^ĐSTF]/g, "")
+    .split("");
+  if (tokens.length < 2) return out;
+
+  options.forEach((opt, idx) => {
+    const t = tokens[idx];
+    if (!t) return;
+    const key = normalizeOptionKey(opt.key).toLowerCase();
+    if (!key) return;
+    out.set(key, t === "Đ" || t === "T");
+  });
+  return out;
 }
 
 /**
@@ -753,14 +826,15 @@ const pt = (
   o: Partial<AiDiagramElement> = {}
 ): AiDiagramElement => ({ id, kind: "point", cx, cy, r: 3.5, ...o });
 
-const arrowHead = (id: string, d: string): AiDiagramElement => ({
-  id,
-  kind: "path",
-  d,
-  fill: "#334155",
-  stroke: "none",
-  strokeWidth: 0
-});
+const arw = (
+  id: string,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  o: Partial<StudioDiagramElement> = {}
+): AiDiagramElement =>
+  ({ id, kind: "arrow", x1, y1, x2, y2, ...o }) as unknown as AiDiagramElement;
 
 const gx = (x: number) => 110 + 48 * x;
 const gy = (y: number) => 140 - 22 * y;
@@ -806,10 +880,8 @@ export const DEMO_AI_LESSONS: AiQuestionLesson[] = [
       type: "svg_vector",
       viewBox: DEFAULT_VIEWBOX,
       elements: [
-        ln("axis-x", 20, 140, 336, 140, { stroke: "#334155", strokeWidth: 1.2 }),
-        arrowHead("axis-x-arrow", "M344 140 L335 136.5 L335 143.5 Z"),
-        ln("axis-y", 110, 272, 110, 20, { stroke: "#334155", strokeWidth: 1.2 }),
-        arrowHead("axis-y-arrow", "M110 12 L106.5 21 L113.5 21 Z"),
+        arw("axis-x", 20, 140, 344, 140, { stroke: "#334155", strokeWidth: 1.2 }),
+        arw("axis-y", 110, 272, 110, 12, { stroke: "#334155", strokeWidth: 1.2 }),
         tx("lbl-x", 338, 158, "x"),
         tx("lbl-y", 119, 20, "y"),
         tx("lbl-o", 96, 154, "O"),
@@ -1295,7 +1367,7 @@ function buildNotebookLines(lesson: AiQuestionLesson | undefined): NotebookLineI
         (isFinalStep ||
           (!isPromptPen && (rawPen?.type === "circle" || rawPen?.type === "box")))
       ) {
-        emphasis = "ellipse";
+        emphasis = lineText.length > 56 ? "underline" : "ellipse";
       } else if (isLastLine && !isPromptPen && rawPen?.type === "underline") {
         emphasis = "underline";
       }
@@ -1630,7 +1702,7 @@ function DiagramElementView({
   visible,
   highlighted
 }: {
-  el: AiDiagramElement;
+  el: StudioDiagramElement;
   visible: boolean;
   highlighted: boolean;
 }) {
@@ -1651,7 +1723,7 @@ function DiagramElementView({
           opacity: visible ? 1 : 0,
           paintOrder: "stroke",
           stroke: "#FFFFFF",
-          strokeWidth: 3,
+          strokeWidth: 3.5,
           strokeLinejoin: "round",
           transition: fade
         }}
@@ -1676,7 +1748,7 @@ function DiagramElementView({
     );
   }
 
-  const isSolidFill = el.fill !== undefined && el.fill !== "none";
+  const isSolidFill = el.kind === "path" && el.fill !== undefined && el.fill !== "none";
   if (isSolidFill) {
     const shown = visible && (!el.onlyWhenHighlighted || highlighted);
     return (
@@ -1713,11 +1785,51 @@ function DiagramElementView({
     style: drawStyle
   };
 
+  if (el.kind === "arrow") {
+    const x1 = Number(el.x1 ?? 0);
+    const y1 = Number(el.y1 ?? 0);
+    const x2 = Number(el.x2 ?? 0);
+    const y2 = Number(el.y2 ?? 0);
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len = Math.hypot(dx, dy);
+    if (len < 1) return null;
+    const angle = Math.atan2(dy, dx);
+    const headLen = Math.min(8.5, Math.max(5.5, len * 0.22));
+    const spread = 0.42;
+    const ax1 = x2 - headLen * Math.cos(angle - spread);
+    const ay1 = y2 - headLen * Math.sin(angle - spread);
+    const ax2 = x2 - headLen * Math.cos(angle + spread);
+    const ay2 = y2 - headLen * Math.sin(angle + spread);
+    const shaftEndX = len > headLen ? x2 - headLen * 0.72 * Math.cos(angle) : x2;
+    const shaftEndY = len > headLen ? y2 - headLen * 0.72 * Math.sin(angle) : y2;
+
+    return (
+      <g>
+        <line x1={x1} y1={y1} x2={shaftEndX} y2={shaftEndY} {...common} />
+        <polygon
+          points={`${x2.toFixed(1)},${y2.toFixed(1)} ${ax1.toFixed(1)},${ay1.toFixed(1)} ${ax2.toFixed(1)},${ay2.toFixed(1)}`}
+          fill={color}
+          style={{ opacity: visible ? 1 : 0, transition: fade }}
+        />
+      </g>
+    );
+  }
+
+  if (el.kind === "polyline") {
+    const polyFill = el.fill && el.fill !== "none" ? el.fill : "none";
+    if (el.points) {
+      return <polyline points={el.points} {...common} fill={polyFill} />;
+    }
+    return <path d={el.d} {...common} fill={polyFill} />;
+  }
+
   if (el.kind === "line") {
     return <line x1={el.x1} y1={el.y1} x2={el.x2} y2={el.y2} {...common} />;
   }
   if (el.kind === "circle") {
-    return <circle cx={el.cx} cy={el.cy} r={el.r ?? 10} {...common} />;
+    const circleFill = el.fill && el.fill !== "none" ? el.fill : "none";
+    return <circle cx={el.cx} cy={el.cy} r={el.r ?? 10} {...common} fill={circleFill} />;
   }
   return <path d={el.d} {...common} />;
 }
@@ -1774,7 +1886,7 @@ function TopQuestionVisual({
             alt={"Hình minh họa " + lesson.questionLabel}
             className={cn(
               "block max-w-full w-auto h-auto bg-white mix-blend-multiply select-none",
-              isFullscreen ? "max-h-[42vh]" : "max-h-[160px] lg:max-h-[185px]"
+              isFullscreen ? "max-h-[44vh]" : "max-h-[210px] lg:max-h-[240px]"
             )}
           />
           {teacherAnnotations.length > 0 && (
@@ -1791,7 +1903,7 @@ function TopQuestionVisual({
           <div
             className={cn(
               "relative w-full",
-              isFullscreen ? "max-w-[380px]" : "max-w-[240px]"
+              isFullscreen ? "max-w-[400px]" : "max-w-[270px]"
             )}
             style={{ aspectRatio: "360 / 280" }}
           >
@@ -1806,7 +1918,7 @@ function TopQuestionVisual({
               {diagram.elements.map((el) => (
                 <DiagramElementView
                   key={el.id}
-                  el={el}
+                  el={el as StudioDiagramElement}
                   visible={(el.drawAtStep ?? 0) <= svgEffectiveStep}
                   highlighted={hasStarted && highlightIds.has(el.id)}
                 />
@@ -2148,18 +2260,65 @@ export default function HomeworkVideoPlayer({
     );
   }, [lesson, resolvedImageUrl]);
 
+  /* ---- Nhận diện Đúng/Sai (a, b, c, d) vs Trắc nghiệm 4 lựa chọn (A, B, C, D) ---- */
+  const isTrueFalse = useMemo(() => isTrueFalseQuestion(lesson), [lesson]);
+
+  const statementVerdictsMap = useMemo(() => {
+    const map = new Map<string, boolean>();
+    if (!lesson || !isTrueFalse) return map;
+
+    const hasExplicitVerdicts = lesson.steps.some((st) => {
+      const v = (st as StudioLessonStep).statementVerdicts;
+      return Array.isArray(v) && v.length > 0;
+    });
+
+    const isLast = lesson.steps.length > 0 && stepIdx === lesson.steps.length - 1;
+
+    if (!hasExplicitVerdicts) {
+      if (showAllSolution || (hasStarted && isLast && rawStepProgress >= 0.55)) {
+        return parseFallbackTrueFalseMap(lesson);
+      }
+      return map;
+    }
+
+    if (showAllSolution) {
+      for (let i = 0; i < lesson.steps.length; i++) {
+        const verdicts = (lesson.steps[i] as StudioLessonStep)?.statementVerdicts;
+        if (!Array.isArray(verdicts)) continue;
+        verdicts.forEach((v) => {
+          const k = normalizeOptionKey(v.key).toLowerCase();
+          if (k) map.set(k, Boolean(v.isTrue));
+        });
+      }
+      return map;
+    }
+
+    if (!hasStarted || stepIdx < 0) return map;
+
+    for (let i = 0; i <= stepIdx; i++) {
+      if (i === stepIdx && rawStepProgress < 0.35) continue;
+      const verdicts = (lesson.steps[i] as StudioLessonStep)?.statementVerdicts;
+      if (!Array.isArray(verdicts)) continue;
+      verdicts.forEach((v) => {
+        const k = normalizeOptionKey(v.key).toLowerCase();
+        if (k) map.set(k, Boolean(v.isTrue));
+      });
+    }
+    return map;
+  }, [lesson, isTrueFalse, stepIdx, rawStepProgress, hasStarted, showAllSolution]);
+
   /* ---- Khóa đồng bộ gạch chéo đáp án sai (>= 35% tiến độ bước) & khoanh đáp án đúng (>= 55% bước cuối) ---- */
   const crossedOptionsSet = useMemo(() => {
     const out = new Set<string>();
-    if (!lesson) return out;
-    const correctKey = String(lesson.correctAnswer || "").trim().toUpperCase();
+    if (!lesson || isTrueFalse) return out;
+    const correctKey = normalizeOptionKey(lesson.correctAnswer || "").toUpperCase();
 
     if (showAllSolution) {
       for (let i = 0; i < lesson.steps.length; i++) {
         const st = lesson.steps[i];
         if (!st || !Array.isArray(st.crossedOptions)) continue;
         st.crossedOptions.forEach((raw) => {
-          const k = String(raw || "").trim().toUpperCase();
+          const k = normalizeOptionKey(raw).toUpperCase();
           if (k && k !== correctKey) out.add(k);
         });
       }
@@ -2173,18 +2332,19 @@ export default function HomeworkVideoPlayer({
       const st = lesson.steps[i];
       if (!st || !Array.isArray(st.crossedOptions)) continue;
       st.crossedOptions.forEach((raw) => {
-        const k = String(raw || "").trim().toUpperCase();
+        const k = normalizeOptionKey(raw).toUpperCase();
         if (k && k !== correctKey) out.add(k);
       });
     }
     return out;
-  }, [lesson, stepIdx, rawStepProgress, hasStarted, showAllSolution]);
+  }, [lesson, isTrueFalse, stepIdx, rawStepProgress, hasStarted, showAllSolution]);
 
   const isFinalStep = Boolean(
     lesson && lesson.steps.length > 0 && stepIdx === lesson.steps.length - 1
   );
   const answerRevealed = Boolean(
     lesson &&
+      !isTrueFalse &&
       lesson.correctAnswer &&
       (showAllSolution || (hasStarted && isFinalStep && rawStepProgress >= 0.55))
   );
@@ -2767,19 +2927,27 @@ export default function HomeworkVideoPlayer({
       );
     }
 
-    const correctKey = String(lesson.correctAnswer || "").trim().toUpperCase();
+    const correctKey = normalizeOptionKey(lesson.correctAnswer || "").toUpperCase();
     const headingSize = isFullscreen ? "text-[17px] sm:text-[18px]" : "text-[14px] sm:text-[14.5px]";
     const bodySize = isFullscreen ? "text-[16px] sm:text-[17px]" : "text-[13.5px] sm:text-[14px]";
+    const allShortStatements =
+      isTrueFalse &&
+      Boolean(lesson.options?.every((o) => String(o.textHtml || "").trim().length <= 42));
 
     return (
       <div
         className={cn(
-          "flex-1 min-h-0 flex flex-col gap-1.5 bg-[#F1F5F9] p-2",
+          "flex-1 min-h-0 flex flex-col gap-2 bg-[#F1F5F9] p-2.5",
           isFullscreen && "pb-[84px]"
         )}
       >
-        {/* KHUNG ĐỀ BÀI PHÍA TRÊN: nền xanh nhạt, đề sạch (không token ảnh) + 4 đáp án xếp ngang */}
-        <div className="shrink-0 max-h-[42%] overflow-y-auto rounded-lg bg-[#F0F6FF] border border-blue-100/80 px-3 py-2">
+        {/* KHUNG ĐỀ BÀI PHÍA TRÊN: nền xanh nhạt, đề sạch (không token ảnh) + phương án 4 lựa chọn hoặc Đúng/Sai */}
+        <div
+          className={cn(
+            "shrink-0 overflow-y-auto rounded-lg bg-[#F0F6FF] border border-blue-100/80 px-3 py-2",
+            isFullscreen ? "max-h-[44%]" : "max-h-[225px]"
+          )}
+        >
           <div
             className={cn(
               "text-slate-900 leading-snug",
@@ -2797,35 +2965,87 @@ export default function HomeworkVideoPlayer({
           </div>
 
           {lesson.options && lesson.options.length > 0 && (
-            <div className="mt-1.5 grid grid-cols-2 sm:grid-cols-4 gap-x-3 gap-y-1">
-              {lesson.options.map((o) => {
-                const optKey = String(o.key || "").trim().toUpperCase();
-                const isCrossed = crossedOptionsSet.has(optKey);
-                const isRight = answerRevealed && optKey === correctKey;
+            isTrueFalse ? (
+              <div
+                className={cn(
+                  "mt-1.5 grid gap-1",
+                  allShortStatements ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1"
+                )}
+              >
+                {lesson.options.map((o) => {
+                  const cleanKey = normalizeOptionKey(o.key).toLowerCase();
+                  const verdict = statementVerdictsMap.get(cleanKey);
 
-                return (
-                  <div key={o.key} className="relative flex items-center min-w-0 py-0.5">
+                  return (
                     <div
+                      key={o.key}
                       className={cn(
-                        "relative inline-flex items-baseline gap-1 px-1.5 py-0.5 leading-snug transition-colors max-w-full",
-                        isFullscreen ? "text-[15px]" : "text-[12.5px]",
-                        isRight
-                          ? "text-[#DC2626] font-bold"
-                          : isCrossed
-                            ? "text-slate-400"
-                            : "text-slate-800"
+                        "flex items-start justify-between gap-2 rounded-md bg-white/80 border border-blue-100/70 px-2.5 py-1 leading-snug",
+                        isFullscreen ? "text-[14.5px]" : "text-[12.5px]"
                       )}
                     >
-                      <span className="font-bold shrink-0">{o.key + "."}</span>
-                      <MathTextRenderer text={o.textHtml} mediaMap={mediaMap} className="min-w-0" />
+                      <div className="min-w-0 flex items-baseline gap-1.5 text-slate-800">
+                        <span className="font-bold text-[#0B3B8C] shrink-0">
+                          {cleanKey + ")"}
+                        </span>
+                        <MathTextRenderer
+                          text={o.textHtml}
+                          mediaMap={mediaMap}
+                          className="min-w-0"
+                        />
+                      </div>
 
-                      {isCrossed && <HandDrawnStrike color={PEN_RED} />}
-                      {isRight && <HandDrawnEllipse color={PEN_RED} strokeWidth={2} />}
+                      {verdict !== undefined && (
+                        <motion.span
+                          key={`${lesson.questionId}-tf-${cleanKey}-${verdict ? "t" : "f"}`}
+                          initial={{ opacity: 0, scale: 0.88 }}
+                          animate={{ opacity: 1, scale: 1 }}
+                          transition={{ duration: 0.22, ease: "easeOut" }}
+                          className={cn(
+                            "shrink-0 inline-flex items-center px-2 py-0.5 rounded border text-[10.5px] font-bold tracking-wide",
+                            verdict
+                              ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                              : "bg-red-50 text-red-700 border-red-200"
+                          )}
+                        >
+                          {verdict ? "ĐÚNG" : "SAI"}
+                        </motion.span>
+                      )}
                     </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="mt-1.5 grid grid-cols-2 sm:grid-cols-4 gap-x-3 gap-y-1">
+                {lesson.options.map((o) => {
+                  const optKey = normalizeOptionKey(o.key).toUpperCase();
+                  const isCrossed = crossedOptionsSet.has(optKey);
+                  const isRight = answerRevealed && optKey === correctKey;
+
+                  return (
+                    <div key={o.key} className="relative flex items-center min-w-0 py-0.5">
+                      <div
+                        className={cn(
+                          "relative inline-flex items-baseline gap-1 px-1.5 py-0.5 leading-snug transition-colors max-w-full",
+                          isFullscreen ? "text-[15px]" : "text-[12.5px]",
+                          isRight
+                            ? "text-[#DC2626] font-bold"
+                            : isCrossed
+                              ? "text-slate-400"
+                              : "text-slate-800"
+                        )}
+                      >
+                        <span className="font-bold shrink-0">{optKey + "."}</span>
+                        <MathTextRenderer text={o.textHtml} mediaMap={mediaMap} className="min-w-0" />
+
+                        {isCrossed && <HandDrawnStrike color={PEN_RED} />}
+                        {isRight && <HandDrawnEllipse color={PEN_RED} strokeWidth={2} />}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )
           )}
         </div>
 
@@ -2836,8 +3056,13 @@ export default function HomeworkVideoPlayer({
             hasVisual && "lg:grid-cols-[62fr_38fr]"
           )}
         >
-          {/* KHUNG TRÁI: Lời giải chi tiết (font sans-serif chuẩn, KaTeX sắc nét, vừa khít 16:9) */}
-          <div className="relative min-h-[220px] lg:min-h-0 flex flex-col rounded-lg bg-white border border-slate-200/90 overflow-hidden">
+          {/* KHUNG TRÁI: Lời giải chi tiết (font sans-serif chuẩn, KaTeX sắc nét, thoáng rộng) */}
+          <div
+            className={cn(
+              "relative flex flex-col rounded-lg bg-white border border-slate-200/90 overflow-hidden",
+              isFullscreen ? "min-h-0" : "min-h-[250px] lg:min-h-[280px]"
+            )}
+          >
             <button
               type="button"
               onClick={(e) => {
@@ -2973,9 +3198,14 @@ export default function HomeworkVideoPlayer({
             </div>
           </div>
 
-          {/* KHUNG PHẢI: Hình minh họa duy nhất (chỉ hiện khi câu có ảnh / đồ thị) */}
+          {/* KHUNG PHẢI: Hình minh họa duy nhất (chỉ hiện khi câu có ảnh gốc hoặc sơ đồ SVG động) */}
           {hasVisual && (
-            <div className="min-h-[190px] lg:min-h-0 rounded-lg bg-white border border-slate-200/90 overflow-y-auto p-2 flex items-center justify-center">
+            <div
+              className={cn(
+                "rounded-lg bg-white border border-slate-200/90 overflow-y-auto p-2.5 flex items-center justify-center",
+                isFullscreen ? "min-h-0" : "min-h-[220px] lg:min-h-[280px]"
+              )}
+            >
               <TopQuestionVisual
                 lesson={lesson}
                 resolvedImageUrl={resolvedImageUrl}
@@ -3011,7 +3241,7 @@ export default function HomeworkVideoPlayer({
       />
       <audio ref={preloadAudioRef} preload="auto" className="hidden" />
 
-      {/* KHUNG VIDEO BÀI GIẢNG STUDIO 16:9 (frameRef: duy nhất phần này được phóng to khi Toàn màn hình) */}
+      {/* KHUNG VIDEO BÀI GIẢNG STUDIO (frameRef: duy nhất phần này được phóng to khi Toàn màn hình) */}
       <div
         ref={frameRef}
         onClick={togglePlay}
@@ -3019,7 +3249,7 @@ export default function HomeworkVideoPlayer({
           "relative flex flex-col bg-white overflow-hidden cursor-pointer",
           isFullscreen
             ? "w-full h-full"
-            : "border border-slate-200/90 rounded-xl lg:aspect-video"
+            : "border border-slate-200/90 rounded-xl min-h-[480px] xl:min-h-[520px]"
         )}
       >
         <TctBrandBanner
@@ -3031,7 +3261,7 @@ export default function HomeworkVideoPlayer({
         <div
           className={cn(
             "relative flex-1 flex flex-col overflow-hidden",
-            isFullscreen ? "min-h-0" : "min-h-[460px] lg:min-h-0"
+            isFullscreen ? "min-h-0" : "min-h-[430px] xl:min-h-[468px]"
           )}
         >
           <AnimatePresence mode="popLayout" initial={false}>
