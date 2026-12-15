@@ -75,6 +75,8 @@ export interface AiLessonStep {
   boardLatex: string;
   /** Danh sách id các nét vẽ ở cột hình vẽ cần tô sáng đồng bộ. */
   highlightDiagramIds?: string[];
+  /** Chú thích trực quan ngắn gọn (10-14 từ, hỗ trợ $...$) hiển thị dưới hình vẽ ở bước này. */
+  diagramNote?: string;
   penAction?: AiPenAction;
 }
 
