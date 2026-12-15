@@ -81,6 +81,18 @@ function PaperMathContent({ content }: { content?: string }) {
   );
 }
 
+function normalizeDisplayAns(val: any): string {
+  if (val === undefined || val === null || val === "") return "Chưa làm";
+  if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
+    return String(val).trim() || "Chưa làm";
+  }
+  try {
+    return JSON.stringify(val);
+  } catch {
+    return "Chưa làm";
+  }
+}
+
 export function PaperReviewView({
   attempt,
   exam,
@@ -105,45 +117,132 @@ export function PaperReviewView({
 
   // Trích xuất danh sách câu hỏi đầy đủ (gồm prompt, lời giải và trạng thái ai_lesson)
   const enrichedQuestions = useMemo(() => {
-    const rawSections =
+    let rawSections: any =
       exam?.data ||
       exam?.sections ||
       (Array.isArray(exam?.questions) ? [{ questions: exam.questions }] : []);
+    if (typeof rawSections === "string") {
+      try {
+        rawSections = JSON.parse(rawSections);
+      } catch {
+        rawSections = [];
+      }
+    }
 
     const flatExamQuestions: any[] = [];
     if (Array.isArray(rawSections)) {
-      rawSections.forEach((sec: any) => {
+      rawSections.forEach((sec: any, secIdx: number) => {
         if (Array.isArray(sec?.questions)) {
           sec.questions.forEach((q: any) => {
             flatExamQuestions.push({
               ...q,
-              sectionTitle: sec?.section_title || ""
+              sectionTitle: sec?.section_title || "",
+              inferredPart: (secIdx === 1 ? 2 : secIdx >= 2 ? 3 : 1) as 1 | 2 | 3
             });
           });
         } else if (sec && typeof sec === "object") {
-          flatExamQuestions.push(sec);
+          flatExamQuestions.push({ ...sec, inferredPart: 1 as 1 | 2 | 3 });
         }
       });
     }
 
     const details = reviewSummary?.questionDetails || [];
-    return details.map((d, idx) => {
-      const matchedQ = flatExamQuestions[idx] || {};
+    if (details.length > 0) {
+      return details.map((d, idx) => {
+        const matchedQ = flatExamQuestions[d.questionOrder - 1] || flatExamQuestions[idx] || {};
+        const rawAiLesson = matchedQ?.ai_lesson;
+        const hasAiLesson = Boolean(
+          rawAiLesson && Array.isArray(rawAiLesson.steps) && rawAiLesson.steps.length > 0
+        );
+        const aiQuestionNumber = Number(rawAiLesson?.questionNumber) || d.questionOrder;
 
+        return {
+          ...d,
+          prompt:
+            matchedQ.prompt_html ||
+            matchedQ.prompt ||
+            matchedQ.content ||
+            matchedQ.text ||
+            `Câu hỏi số ${d.questionOrder}`,
+          explanation:
+            matchedQ.solution_html ||
+            matchedQ.solution ||
+            matchedQ.explanation ||
+            "Đang cập nhật lời giải chi tiết.",
+          options: Array.isArray(matchedQ.options) ? matchedQ.options : [],
+          hasAiLesson,
+          aiQuestionNumber
+        };
+      });
+    }
+
+    // Fallback khi mở xem lại lượt thi trực tuyến (không có omr_raw_data)
+    let rawAnswers: any = (attempt as any)?.answers ?? (attempt as any)?.studentAnswers;
+    if (typeof rawAnswers === "string") {
+      try {
+        rawAnswers = JSON.parse(rawAnswers);
+      } catch {
+        rawAnswers = {};
+      }
+    }
+
+    return flatExamQuestions.map((matchedQ, idx) => {
+      const questionOrder = idx + 1;
       const rawAiLesson = matchedQ?.ai_lesson;
       const hasAiLesson = Boolean(
         rawAiLesson && Array.isArray(rawAiLesson.steps) && rawAiLesson.steps.length > 0
       );
-      const aiQuestionNumber = Number(rawAiLesson?.questionNumber) || d.questionOrder;
+      const aiQuestionNumber = Number(rawAiLesson?.questionNumber) || questionOrder;
+
+      const correctRaw =
+        matchedQ?.correctAnswer ??
+        matchedQ?.correct_answer ??
+        matchedQ?.answer ??
+        matchedQ?.correct ??
+        matchedQ?.key;
+      const correctDisplay = normalizeDisplayAns(correctRaw);
+
+      let studentRaw: any;
+      if (Array.isArray(rawAnswers)) {
+        const entry = rawAnswers[idx];
+        studentRaw =
+          entry && typeof entry === "object" && !Array.isArray(entry)
+            ? entry.answer ?? entry.selected ?? entry.value
+            : entry;
+      } else if (rawAnswers && typeof rawAnswers === "object") {
+        studentRaw =
+          rawAnswers[matchedQ?.id] ??
+          rawAnswers[String(matchedQ?.id)] ??
+          rawAnswers[questionOrder] ??
+          rawAnswers[String(questionOrder)] ??
+          rawAnswers[idx];
+      }
+
+      const studentDisplay = normalizeDisplayAns(studentRaw);
+      const isSkipped = studentDisplay === "Chưa làm";
+      const isRight =
+        !isSkipped &&
+        correctDisplay !== "Chưa làm" &&
+        studentDisplay.toUpperCase() === correctDisplay.toUpperCase();
 
       return {
-        ...d,
+        questionOrder,
+        part: (matchedQ.inferredPart || 1) as 1 | 2 | 3,
+        status: (isSkipped ? "skipped" : isRight ? "correct" : "wrong") as
+          | "correct"
+          | "wrong"
+          | "partial"
+          | "skipped",
+        pointsEarned: isRight ? 0.25 : 0,
+        isFlagged: false,
+        studentAnswerDisplay: studentDisplay,
+        correctAnswerDisplay: correctDisplay,
         prompt:
           matchedQ.prompt_html ||
           matchedQ.prompt ||
           matchedQ.content ||
           matchedQ.text ||
-          `Câu hỏi số ${d.questionOrder}`,
+          `Câu hỏi số ${questionOrder}`,
         explanation:
           matchedQ.solution_html ||
           matchedQ.solution ||
@@ -154,7 +253,7 @@ export function PaperReviewView({
         aiQuestionNumber
       };
     });
-  }, [exam, reviewSummary]);
+  }, [exam, reviewSummary, attempt]);
 
   const filteredQuestions = useMemo(() => {
     if (partFilter === "all") return enrichedQuestions;
@@ -288,14 +387,18 @@ export function PaperReviewView({
             <div className="flex items-center gap-2 flex-wrap">
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 text-[#1D4ED8] border border-blue-200 text-[10px] font-black uppercase">
                 <FileText className="w-3 h-3" />
-                <span>Bài làm trên giấy</span>
+                <span>{omrData ? "Bài làm trên giấy" : "Bài làm trực tuyến"}</span>
               </span>
-              <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold">
-                Mã đề: {detectedCode}
-              </span>
-              <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold">
-                SBD: {detectedSbd}
-              </span>
+              {omrData && (
+                <>
+                  <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold">
+                    Mã đề: {detectedCode}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold">
+                    SBD: {detectedSbd}
+                  </span>
+                </>
+              )}
             </div>
             <h2 className="text-sm sm:text-base font-extrabold text-slate-900 truncate mt-0.5">
               {exam?.title || attempt?.examTitle || "Chi tiết bài chấm OMR"}
@@ -304,14 +407,16 @@ export function PaperReviewView({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleDownloadAnnotatedSheet}
-            className="px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border border-emerald-200 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Tải ảnh bài chấm</span>
-          </button>
+          {scanImageUrl && (
+            <button
+              type="button"
+              onClick={handleDownloadAnnotatedSheet}
+              className="px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border border-emerald-200 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Tải ảnh bài chấm</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -483,8 +588,16 @@ export function PaperReviewView({
                     {attempt.studentName || profile?.full_name || "Học sinh"}
                   </h3>
                   <p className="text-xs text-slate-500 font-semibold">
-                    Đúng {reviewSummary?.correctCount ?? attempt.correctCount ?? 0} câu • Sai{" "}
-                    {reviewSummary?.wrongCount ?? 0} câu • Trống {reviewSummary?.skippedCount ?? 0}{" "}
+                    Đúng{" "}
+                    {reviewSummary?.correctCount ??
+                      attempt.correctCount ??
+                      enrichedQuestions.filter((q) => q.status === "correct").length}{" "}
+                    câu • Sai{" "}
+                    {reviewSummary?.wrongCount ??
+                      enrichedQuestions.filter((q) => q.status === "wrong").length}{" "}
+                    câu • Trống{" "}
+                    {reviewSummary?.skippedCount ??
+                      enrichedQuestions.filter((q) => q.status === "skipped").length}{" "}
                     câu
                   </p>
                 </div>
@@ -566,7 +679,9 @@ export function PaperReviewView({
                         Câu {q.questionOrder}
                       </span>
                       <span className="text-[11px] font-semibold text-slate-400">
-                        Phần {q.part} • Định vị ô tô trên phiếu
+                        {omrData
+                          ? `Phần ${q.part} • Định vị ô tô trên phiếu`
+                          : `Phần ${q.part}`}
                       </span>
                       {q.isFlagged && (
                         <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold flex items-center gap-1">
@@ -586,12 +701,19 @@ export function PaperReviewView({
                           className={
                             "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer " +
                             (isWrong || isSkipped
-                              ? "bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] border-[#1D4ED8]/40 ring-1 ring-[#1D4ED8]/15"
+                              ? "bg-[#1D4ED8] hover:bg-blue-800 text-white border-[#1D4ED8]"
                               : "bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] border-blue-200")
                           }
                           title={`Mở Bảng giảng AI và phát ngay Câu ${q.questionOrder}`}
                         >
-                          <Play className="w-3 h-3 fill-[#1D4ED8] text-[#1D4ED8]" />
+                          <Play
+                            className={
+                              "w-3 h-3 " +
+                              (isWrong || isSkipped
+                                ? "fill-white text-white"
+                                : "fill-[#1D4ED8] text-[#1D4ED8]")
+                            }
+                          />
                           <span>Nghe thầy giảng câu này</span>
                         </button>
                       )}
@@ -622,7 +744,9 @@ export function PaperReviewView({
 
                   <div className="mt-2.5 pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-2">
-                      <span className="text-slate-500 font-medium">Nhận diện trên giấy:</span>
+                      <span className="text-slate-500 font-medium">
+                        {omrData ? "Nhận diện trên giấy:" : "Đáp án bạn chọn:"}
+                      </span>
                       <span
                         className={`px-2 py-0.5 rounded-md font-extrabold border ${
                           isCorrect
