@@ -1,7 +1,8 @@
 /**
  * Kiểu dữ liệu chuẩn cho hệ thống Bảng Giảng AI Tương Tác (Tâm Chí Tài EduNexus).
- * Kịch bản JSON nhẹ (~8 KB/câu) lưu trong cột `data` (JSONB), audio MP3 (ElevenLabs
- * 22.05kHz 32kbps hoặc Edge-TTS 24kHz 48kbps) lưu trên Supabase Storage bucket `exam-media`.
+ * Kịch bản JSON nhẹ (~8 KB/câu) + chú thích vector giáo viên (0 byte Egress Storage)
+ * lưu trong cột `data` (JSONB); audio MP3 (ElevenLabs 22.05kHz 32kbps hoặc Edge-TTS
+ * 24kHz 48kbps) lưu trên Supabase Storage bucket `exam-media`.
  */
 
 /** Thao tác của cây bút stylus khi nhấn mạnh từ khóa đề bài hoặc kết quả trên bảng. */
@@ -29,6 +30,27 @@ export interface AiImagePin {
   label: string;
   /** Màu ghim định vị: xanh dương học thuật ("blue") hoặc đỏ nhấn mạnh ("red"). */
   color?: "blue" | "red";
+}
+
+/**
+ * Nét vẽ chú thích vector giáo viên đặt trực tiếp lên ảnh đề gốc.
+ * Sử dụng hệ tọa độ chuẩn hóa phần trăm 0–100 để tự co giãn chính xác trên mọi màn hình (0 byte Egress).
+ */
+export interface TeacherAnnotationItem {
+  id: string;
+  /** Nét vẽ xuất hiện đồng bộ khi bài giảng chạy tới bước `stepIndex`. */
+  stepIndex: number;
+  kind: "dashed_line" | "solid_line" | "axes" | "pin";
+  /** Tọa độ điểm đầu / gốc trục / tâm điểm theo phần trăm (0–100). */
+  x1: number;
+  y1: number;
+  /** Tọa độ điểm cuối theo phần trăm (0–100) dành cho `dashed_line` / `solid_line`. */
+  x2?: number;
+  y2?: number;
+  /** Nhãn chú thích ngắn gọn (hỗ trợ $...$), VD: "TCĐ: x = -1", "TCN: y = 1", "O(0;0)", "(-2; 4)". */
+  label?: string;
+  /** Màu nét vẽ: đỏ nhấn (#DC2626), xanh học thuật (#1D4ED8), đen than (#0F172A). */
+  color: "red" | "blue" | "slate";
 }
 
 /** Một phần tử nét vẽ SVG (dùng cho bộ bài giảng mẫu tích hợp sẵn). */
@@ -117,6 +139,8 @@ export interface AiQuestionLesson {
   ttsProvider?: "elevenlabs" | "edge_tts" | "none";
   totalDurationMs: number;
   diagram?: AiQuestionDiagram;
+  /** Danh sách nét chú thích vector giáo viên vẽ trực tiếp lên ảnh đề gốc (tọa độ % 0–100). */
+  annotations?: TeacherAnnotationItem[];
   steps: AiLessonStep[];
   updatedAt?: string;
 }
