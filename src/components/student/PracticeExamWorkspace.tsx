@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { motion } from "framer-motion";
 import {
   ArrowLeft,
@@ -22,7 +22,11 @@ import { PaperScanModal } from "@/components/student/paper/PaperScanModal";
 import { PaperReviewView } from "@/components/student/paper/PaperReviewView";
 import HomeworkVideoPlayer from "@/components/student/HomeworkVideoPlayer";
 import type { AiQuestionLesson } from "@/types/ai-lesson";
-import { openPrintableDynamicAnswerSheet, formatStudentAutoSBD } from "@/lib/omrEngine";
+import {
+  openPrintableDynamicAnswerSheet,
+  formatStudentAutoSBD,
+  gradeOMRSubmission
+} from "@/lib/omrEngine";
 
 interface PracticeExamWorkspaceProps {
   exam: any;
@@ -118,6 +122,31 @@ function resolveExamAttachments(exam: any): ResolvedAttachmentItem[] {
   return result;
 }
 
+/** Bóc tách toàn bộ danh sách câu hỏi phẳng từ exam.data / exam.sections / exam.questions. */
+function extractFlatQuestionsFromExam(exam: any): any[] {
+  let raw: any = exam?.data ?? exam?.sections ?? exam?.questions;
+  if (typeof raw === "string") {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      raw = [];
+    }
+  }
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+
+  const flat: any[] = [];
+  raw.forEach((entry: any) => {
+    if (Array.isArray(entry?.questions)) {
+      entry.questions.forEach((q: any) => {
+        if (q && typeof q === "object") flat.push(q);
+      });
+    } else if (entry && typeof entry === "object") {
+      flat.push(entry);
+    }
+  });
+  return flat;
+}
+
 /** Chuẩn hóa đáp án để so sánh (chuỗi hoa, bỏ khoảng trắng; mảng/đối tượng -> JSON). */
 function normalizeAnswerValue(v: any): string {
   if (v === undefined || v === null) return "";
@@ -132,20 +161,28 @@ function normalizeAnswerValue(v: any): string {
 }
 
 /**
- * Tính danh sách số thứ tự câu làm sai từ bài làm tốt nhất.
- * Trả về undefined nếu không đủ dữ liệu (chưa làm bài hoặc đề không có đáp án).
+ * Tính danh sách số thứ tự câu làm sai từ bài làm tốt nhất (hỗ trợ cả bài giấy OMR lẫn bài thi trực tuyến).
+ * Trả về undefined nếu chưa có đủ dữ liệu.
  */
 function computeWrongQuestionNumbers(exam: any, attempt: any): number[] | undefined {
   if (!attempt) return undefined;
-  let questions: any = exam?.questions;
-  if (typeof questions === "string") {
+
+  // 1. Ưu tiên bóc chính xác từ dữ liệu chấm OMR nếu lượt làm bài là nộp phiếu giấy
+  if (attempt?.omr_raw_data && exam) {
     try {
-      questions = JSON.parse(questions);
-    } catch {
-      questions = [];
-    }
+      const graded = gradeOMRSubmission(attempt.omr_raw_data, exam);
+      if (Array.isArray(graded?.questionDetails) && graded.questionDetails.length > 0) {
+        return graded.questionDetails
+          .filter((d) => d.status !== "correct")
+          .map((d) => Number(d.questionOrder))
+          .filter((n) => !isNaN(n) && n > 0);
+      }
+    } catch {}
   }
-  if (!Array.isArray(questions) || questions.length === 0) return undefined;
+
+  // 2. So khớp trực tiếp đối với bài làm trực tuyến
+  const questions = extractFlatQuestionsFromExam(exam);
+  if (questions.length === 0) return undefined;
 
   let answers: any = attempt?.answers ?? attempt?.studentAnswers ?? attempt?.student_answers;
   if (typeof answers === "string") {
@@ -161,7 +198,9 @@ function computeWrongQuestionNumbers(exam: any, attempt: any): number[] | undefi
   let comparable = 0;
 
   questions.forEach((q: any, idx: number) => {
-    const number = Number(q?.number ?? q?.questionNumber ?? q?.question_number ?? idx + 1) || idx + 1;
+    const number =
+      Number(q?.ai_lesson?.questionNumber ?? q?.questionNumber ?? q?.question_number ?? q?.number) ||
+      idx + 1;
     const correctRaw =
       q?.correctAnswer ?? q?.correct_answer ?? q?.answer ?? q?.correct ?? q?.key;
     const correct = normalizeAnswerValue(correctRaw);
@@ -190,17 +229,47 @@ function computeWrongQuestionNumbers(exam: any, attempt: any): number[] | undefi
   return comparable > 0 ? wrong : undefined;
 }
 
-/** Đọc bài giảng AI do giáo viên cấu hình (nếu có); không có thì player dùng bộ mẫu. */
+/**
+ * Bóc tách toàn bộ câu hỏi đã có `ai_lesson` trong `exam.data` / `exam.sections`,
+ * sắp xếp theo `order_index` / `questionNumber`.
+ */
 function resolveAiLessons(exam: any): AiQuestionLesson[] | undefined {
-  let raw: any = exam?.aiLessons ?? exam?.ai_lessons;
-  if (typeof raw === "string") {
+  const flatQuestions = extractFlatQuestionsFromExam(exam);
+  const extracted: { order: number; lesson: AiQuestionLesson }[] = [];
+
+  flatQuestions.forEach((q: any, idx: number) => {
+    const rawLesson = q?.ai_lesson;
+    if (rawLesson && Array.isArray(rawLesson.steps) && rawLesson.steps.length > 0) {
+      const sortOrder =
+        typeof q?.order_index === "number"
+          ? q.order_index
+          : Number(rawLesson.questionNumber ?? q?.number ?? idx + 1) || idx + 1;
+      const qNum = Number(rawLesson.questionNumber ?? q?.questionNumber ?? q?.number) || idx + 1;
+      extracted.push({
+        order: sortOrder,
+        lesson: {
+          ...rawLesson,
+          questionNumber: qNum,
+          questionLabel: rawLesson.questionLabel || `Câu ${qNum}`
+        } as AiQuestionLesson
+      });
+    }
+  });
+
+  if (extracted.length > 0) {
+    extracted.sort((a, b) => a.order - b.order);
+    return extracted.map((x) => x.lesson);
+  }
+
+  let rawTop: any = exam?.aiLessons ?? exam?.ai_lessons;
+  if (typeof rawTop === "string") {
     try {
-      raw = JSON.parse(raw);
+      rawTop = JSON.parse(rawTop);
     } catch {
-      raw = undefined;
+      rawTop = undefined;
     }
   }
-  return Array.isArray(raw) && raw.length > 0 ? (raw as AiQuestionLesson[]) : undefined;
+  return Array.isArray(rawTop) && rawTop.length > 0 ? (rawTop as AiQuestionLesson[]) : undefined;
 }
 
 export default function PracticeExamWorkspace({
@@ -215,6 +284,11 @@ export default function PracticeExamWorkspace({
   const [localAttempts, setLocalAttempts] = useState<any[]>(attempts);
   const [isPaperScanModalOpen, setIsPaperScanModalOpen] = useState<boolean>(false);
   const [paperReviewAttempt, setPaperReviewAttempt] = useState<ExamAttempt | null>(null);
+
+  // State kết nối Deep-Link từ PaperReviewView / thanh câu sai nhảy thẳng vào HomeworkVideoPlayer
+  const [targetAiQuestionNumber, setTargetAiQuestionNumber] = useState<number | null>(null);
+  const [playerJumpKey, setPlayerJumpKey] = useState<number>(0);
+  const playerSectionRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setLocalAttempts(attempts);
@@ -249,13 +323,25 @@ export default function PracticeExamWorkspace({
     return best;
   }, [sortedAttempts]);
 
-  // Các câu làm sai (so đáp án học sinh chọn ở lượt tốt nhất với đáp án đúng của đề)
   const wrongQuestionNumbers = useMemo(
     () => computeWrongQuestionNumbers(exam, bestAttempt),
     [exam, bestAttempt]
   );
 
   const aiLessons = useMemo(() => resolveAiLessons(exam), [exam]);
+  const isUsingDemoAiLessons = !aiLessons || aiLessons.length === 0;
+  const mediaMap = useMemo<Record<string, string>>(
+    () => (exam?.media_map || exam?.mediaMap || {}) as Record<string, string>,
+    [exam]
+  );
+
+  const wrongQuestionsWithAi = useMemo(() => {
+    if (!aiLessons || aiLessons.length === 0 || !wrongQuestionNumbers || wrongQuestionNumbers.length === 0) {
+      return [] as AiQuestionLesson[];
+    }
+    const wrongSet = new Set(wrongQuestionNumbers);
+    return aiLessons.filter((l) => wrongSet.has(l.questionNumber));
+  }, [aiLessons, wrongQuestionNumbers]);
 
   const formatAttemptDuration = (att: any) => {
     if (att?.submission_type === "paper") return "Trên giấy";
@@ -306,7 +392,6 @@ export default function PracticeExamWorkspace({
   const canViewFile = exam.allowViewFile !== false;
   const durationMinutes = exam.duration_minutes || 90;
 
-  // Chế độ trình phát: mặc định YouTube nếu đề có video, ngược lại là Bảng giảng AI
   const [playerMode, setPlayerMode] = useState<"ai_board" | "youtube">(
     embedSrc ? "youtube" : "ai_board"
   );
@@ -315,6 +400,23 @@ export default function PracticeExamWorkspace({
     setPlayerMode(embedSrc ? "youtube" : "ai_board");
   }, [embedSrc]);
 
+  const handleWatchAiQuestion = useCallback((qNum: number) => {
+    setPaperReviewAttempt(null);
+    setPlayerMode("ai_board");
+    setTargetAiQuestionNumber(qNum);
+    setPlayerJumpKey((k) => k + 1);
+  }, []);
+
+  // Tự động cuộn mượt lên khung trình phát mỗi khi học sinh bấm nhảy câu
+  useEffect(() => {
+    if (playerJumpKey > 0 && !paperReviewAttempt) {
+      const timer = setTimeout(() => {
+        playerSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 80);
+      return () => clearTimeout(timer);
+    }
+  }, [playerJumpKey, paperReviewAttempt]);
+
   if (paperReviewAttempt) {
     return (
       <PaperReviewView
@@ -322,6 +424,7 @@ export default function PracticeExamWorkspace({
         exam={exam}
         profile={profile}
         onBack={() => setPaperReviewAttempt(null)}
+        onWatchAiQuestion={handleWatchAiQuestion}
       />
     );
   }
@@ -376,43 +479,51 @@ export default function PracticeExamWorkspace({
       <main className="flex-1 overflow-y-auto custom-scrollbar p-4 sm:p-6">
         <div className="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
           {/* CỘT TRÁI (8 CỘT): BẢNG GIẢNG AI / VIDEO CHỮA ĐỀ */}
-          <div className="lg:col-span-8 space-y-4">
-            {embedSrc && (
-              <div
-                className="inline-flex p-1 rounded-xl bg-white border border-slate-200/90 gap-1"
-                role="tablist"
-                aria-label="Chế độ chữa đề"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={playerMode === "ai_board"}
-                  onClick={() => setPlayerMode("ai_board")}
-                  className={
-                    "px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer " +
-                    (playerMode === "ai_board"
-                      ? "bg-[#1D4ED8] text-white"
-                      : "text-slate-600 hover:bg-[#F8FAFC]")
-                  }
+          <div ref={playerSectionRef} className="lg:col-span-8 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {embedSrc && (
+                <div
+                  className="inline-flex p-1 rounded-xl bg-white border border-slate-200/90 gap-1"
+                  role="tablist"
+                  aria-label="Chế độ chữa đề"
                 >
-                  Bảng giảng AI từng bước
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={playerMode === "youtube"}
-                  onClick={() => setPlayerMode("youtube")}
-                  className={
-                    "px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer " +
-                    (playerMode === "youtube"
-                      ? "bg-[#1D4ED8] text-white"
-                      : "text-slate-600 hover:bg-[#F8FAFC]")
-                  }
-                >
-                  Video YouTube chữa đề
-                </button>
-              </div>
-            )}
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={playerMode === "ai_board"}
+                    onClick={() => setPlayerMode("ai_board")}
+                    className={
+                      "px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer " +
+                      (playerMode === "ai_board"
+                        ? "bg-[#1D4ED8] text-white"
+                        : "text-slate-600 hover:bg-[#F8FAFC]")
+                    }
+                  >
+                    Bảng giảng AI từng bước
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={playerMode === "youtube"}
+                    onClick={() => setPlayerMode("youtube")}
+                    className={
+                      "px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer " +
+                      (playerMode === "youtube"
+                        ? "bg-[#1D4ED8] text-white"
+                        : "text-slate-600 hover:bg-[#F8FAFC]")
+                    }
+                  >
+                    Video YouTube chữa đề
+                  </button>
+                </div>
+              )}
+
+              {!(embedSrc && playerMode === "youtube") && isUsingDemoAiLessons && (
+                <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-white border border-slate-200/90 text-[11px] font-medium text-slate-600">
+                  Bản xem thử minh họa (3 câu Toán 12 mẫu)
+                </span>
+              )}
+            </div>
 
             {embedSrc && playerMode === "youtube" ? (
               <div className="bg-slate-100/80 border border-slate-200/90 rounded-xl overflow-hidden aspect-video w-full">
@@ -427,9 +538,45 @@ export default function PracticeExamWorkspace({
             ) : (
               <HomeworkVideoPlayer
                 examTitle={exam.title}
-                lessons={aiLessons}
+                lessons={aiLessons && aiLessons.length > 0 ? aiLessons : undefined}
                 wrongQuestionNumbers={wrongQuestionNumbers}
+                mediaMap={mediaMap}
+                initialQuestionNumber={targetAiQuestionNumber ?? undefined}
+                jumpSignal={playerJumpKey}
               />
+            )}
+
+            {/* Thanh nhảy nhanh các câu làm sai đã có bài giảng AI */}
+            {wrongQuestionsWithAi.length > 0 && (
+              <div className="bg-white p-4 rounded-xl border border-slate-200/90 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                    {"Chữa nhanh các câu bạn làm sai (" + wrongQuestionsWithAi.length + " câu)"}
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    Bấm vào câu để nhảy thẳng đến lời giảng
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {wrongQuestionsWithAi.map((qLesson) => (
+                    <button
+                      key={qLesson.questionId}
+                      type="button"
+                      onClick={() => handleWatchAiQuestion(qLesson.questionNumber)}
+                      className={
+                        "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition cursor-pointer " +
+                        (targetAiQuestionNumber === qLesson.questionNumber &&
+                        playerMode === "ai_board"
+                          ? "bg-[#1D4ED8] text-white border-[#1D4ED8]"
+                          : "bg-[#F8FAFC] hover:bg-blue-50 text-slate-700 hover:text-[#1D4ED8] border-slate-200/90")
+                      }
+                    >
+                      <Play className="w-3 h-3 fill-current" />
+                      <span>{qLesson.questionLabel}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
             )}
 
             <div className="bg-white p-5 rounded-xl border border-slate-200/90 space-y-2.5">
@@ -463,8 +610,8 @@ export default function PracticeExamWorkspace({
                 {"Hướng dẫn chữa chi tiết: " + exam.title}
               </h2>
               <p className="text-xs text-slate-500 leading-relaxed">
-                Theo dõi video chữa chi tiết để tổng hợp lại phương pháp giải các câu hỏi sai. Bạn
-                có thể tải file đề về tự làm hoặc nộp phiếu giấy bằng tính năng Quét phiếu OMR.
+                Theo dõi bài giảng chữa chi tiết để tổng hợp lại phương pháp giải các câu hỏi sai.
+                Bạn có thể tải file đề về tự làm hoặc nộp phiếu giấy bằng tính năng Quét phiếu OMR.
               </p>
             </div>
           </div>
