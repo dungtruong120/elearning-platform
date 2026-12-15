@@ -630,8 +630,8 @@ function HandDrawnEllipse({
         strokeLinecap="round"
         strokeLinejoin="round"
         vectorEffect="non-scaling-stroke"
-        initial={{ pathLength: 0, opacity: 0.45 }}
-        animate={{ pathLength: 1, opacity: 1 }}
+        initial={{ pathLength: 0, opacity: 0.45 } as any}
+        animate={{ pathLength: 1, opacity: 1 } as any}
         transition={{ duration: 0.45, ease: "easeOut" }}
       />
     </svg>
@@ -1306,17 +1306,17 @@ function TeacherAnnotationsOverlay({
           const strokeWidth = isCurrent ? 2.2 : 1.65;
           const opacity = isCurrent ? 1 : 0.82;
 
-          if (ann.kind === "dashed_line") {
+         if (ann.kind === "dashed_line") {
             const x2 = ann.x2 ?? ann.x1;
             const y2 = ann.y2 ?? ann.y1;
             return (
-              <motion.line
+              <motion.path
                 key={`${questionId}-ann-${ann.id}`}
-                x1={ann.x1}
-                y1={ann.y1}
-                initial={{ x2: ann.x1, y2: ann.y1, opacity: 0.35 }}
-                animate={{ x2, y2, opacity }}
+                d={`M ${ann.x1} ${ann.y1} L ${x2} ${y2}`}
+                initial={{ pathLength: 0, opacity: 0.35 }}
+                animate={{ pathLength: 1, opacity }}
                 transition={{ duration: 0.5, ease: "easeOut" }}
+                fill="none"
                 stroke={stroke}
                 strokeWidth={strokeWidth}
                 strokeDasharray="6 4"
