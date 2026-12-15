@@ -3,7 +3,7 @@ import crypto from "crypto";
 import { GoogleGenAI, Type } from "@google/genai";
 import { createClient } from "@supabase/supabase-js";
 import type {
-  AiImagePin,
+  AiInkColor,
   AiLessonStep,
   AiPenAction,
   AiQuestionDiagram,
@@ -33,6 +33,9 @@ const WINDOWS_EPOCH_OFFSET_SEC = 11644473600;
 
 const STEP_SAFETY_BUFFER_MS = 380;
 const PAUSE_TOKEN = "\uE000";
+
+/** Tắt hoàn toàn ghim tọa độ do AI tự đoán; chỉ giữ nét vẽ vector `annotations` của giáo viên. */
+const ALLOW_AI_IMAGE_PINS = false;
 
 /**
  * 1 khung câm hợp lệ MPEG-2 Layer III, 22050Hz, 32kbps, Mono (khớp 100% ElevenLabs mp3_22050_32):
@@ -657,8 +660,11 @@ function parseInlineBase64Image(
     };
   }
 
-  // Hỗ trợ chuỗi base64 thuần không có tiền tố data URI
-  if (/^[A-Za-z0-9+/=\s]+$/.test(clean) && clean.length > 64 && clean.length <= MAX_VISION_IMAGE_BYTES * 1.4) {
+  if (
+    /^[A-Za-z0-9+/=\s]+$/.test(clean) &&
+    clean.length > 64 &&
+    clean.length <= MAX_VISION_IMAGE_BYTES * 1.4
+  ) {
     return {
       inlineData: {
         mimeType: "image/jpeg",
@@ -708,7 +714,7 @@ async function fetchImageAsInlinePart(
 }
 
 /* ------------------------------------------------------------------ */
-/* Schema & Prompt Gemini 3.5 Flash Lite (Vision + Teacher Vector)     */
+/* Schema & Prompt Gemini 3.5 Flash Lite (Hơi thở iPad viết tay thật)  */
 /* ------------------------------------------------------------------ */
 
 const LESSON_RESPONSE_SCHEMA = {
@@ -716,7 +722,8 @@ const LESSON_RESPONSE_SCHEMA = {
   properties: {
     topicTag: {
       type: Type.STRING,
-      description: "Chuyên đề ngắn gọn (2-5 từ), VD: Cực trị hàm số, Tiệm cận đồ thị, Thể tích khối chóp."
+      description:
+        "Chuyên đề ngắn gọn (2-5 từ), VD: Cực trị hàm số, Tiệm cận đồ thị, Thể tích khối chóp."
     },
     steps: {
       type: Type.ARRAY,
@@ -724,35 +731,42 @@ const LESSON_RESPONSE_SCHEMA = {
         type: Type.OBJECT,
         properties: {
           stepIndex: { type: Type.INTEGER },
-          boardTitle: { type: Type.STRING },
-          boardLatex: { type: Type.STRING },
-          speech: { type: Type.STRING },
+          boardTitle: {
+            type: Type.STRING,
+            description: "Nhãn ngắn gọn nội bộ (2-5 từ) dùng trong Step Editor quản trị."
+          },
+          boardLatex: {
+            type: Type.STRING,
+            description:
+              "Nội dung viết tay cô đọng lên giấy vở iPad (bọc công thức trong $...$ hoặc $$...$$, tách dòng bằng \\n). TUYỆT ĐỐI không ghi 'Bước 1:', 'Phân tích giả thiết:'."
+          },
+          speech: {
+            type: Type.STRING,
+            description:
+              "Lời thầy giảng tự nhiên như ngồi cạnh chỉ bài trên iPad, không chào hỏi, không chứa ký hiệu LaTeX thô."
+          },
           promptHighlights: {
             type: Type.ARRAY,
             items: { type: Type.STRING },
             description:
-              "1 đến 3 cụm từ hoặc biểu thức trích NGUYÊN VĂN từ đề bài gốc đang được khai thác ở bước này."
+              "1 đến 3 cụm từ hoặc biểu thức trích NGUYÊN VĂN từ đề bài gốc đang được khai thác ở nhịp này."
           },
-          imagePins: {
+          crossedOptions: {
             type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                xPercent: { type: Type.NUMBER },
-                yPercent: { type: Type.NUMBER },
-                label: { type: Type.STRING },
-                color: {
-                  type: Type.STRING,
-                  enum: ["blue", "red"]
-                }
-              },
-              required: ["xPercent", "yPercent", "label"]
-            }
+            items: { type: Type.STRING },
+            description:
+              "Các ký tự đáp án nhiễu bị loại ở nhịp này (VD: [\"C\", \"D\"]). Không bao giờ điền đáp án đúng."
+          },
+          inkColor: {
+            type: Type.STRING,
+            enum: ["black", "blue", "red"],
+            description:
+              "Màu mực trên giấy vở: black (tính toán/biến đổi chính), blue (công thức nhớ nhanh/định lý/mẹo giải), red (kết quả quan trọng hoặc chốt đáp án cuối)."
           },
           diagramNote: {
             type: Type.STRING,
             description:
-              "Chú thích ngắn gọn tối đa 10-14 từ (hỗ trợ $...$) đặt bên dưới ảnh gốc cho bước này."
+              "Chú thích ngắn gọn tối đa 10-14 từ (hỗ trợ $...$) đặt bên dưới ảnh gốc nếu câu có hình."
           },
           penAction: {
             type: Type.OBJECT,
@@ -771,41 +785,42 @@ const LESSON_RESPONSE_SCHEMA = {
             required: ["type"]
           }
         },
-        required: ["stepIndex", "boardTitle", "boardLatex", "speech", "promptHighlights"]
+        required: ["stepIndex", "boardTitle", "boardLatex", "speech", "promptHighlights", "inkColor"]
       }
     }
   },
   required: ["topicTag", "steps"]
 };
 
-const SYSTEM_PROMPT = `Bạn là giáo viên luyện thi THPT Quốc Gia & ĐGNL HSA tại Trung tâm Tâm Chí Tài (TCT).
-Nhiệm vụ của bạn là biên kịch bài giảng bảng trắng tương tác (4 đến 6 bước) súc tích, chuẩn xác, giúp học sinh hiểu rõ bản chất.
+const SYSTEM_PROMPT = `Bạn là giáo viên Toán THPT luyện thi Tốt nghiệp & ĐGNL HSA tại Trung tâm Tâm Chí Tài (TCT), đang vừa cầm bút viết tay lên iPad (GoodNotes) vừa giảng bài trực tiếp cho học sinh ngồi bên cạnh.
 
 QUY TẮC BẮT BUỘC:
-1. ĐI THẲNG VÀO BÀI — CẤM CHÀO HỎI DÀI DÒNG:
-   - TUYỆT ĐỐI KHÔNG mở đầu bằng "Thầy chào các em", "Chào các em", "Các em quan sát lên đề bài", hay "Hôm nay thầy sẽ hướng dẫn...".
-   - Câu đầu tiên của Bước 0 phải đi thẳng vào phân tích dữ kiện giả thiết và câu hỏi trọng tâm (VD: "Đề bài hỏi giá trị cực tiểu, tức là tìm tung độ i cực tiểu chứ không phải hoành độ ích cực tiểu.").
-   - Giọng văn giảng bài dứt khoát, tự nhiên như thầy đang viết bảng trên lớp, tuyệt đối không dùng emoji.
-2. Lời thoại đọc (speech) tối ưu cho giọng đọc AI tiếng Việt (ElevenLabs / Edge-TTS):
+1. VÀO THẲNG BÀI — GIỌNG TRÒ CHUYỆN TỰ NHIÊN NHƯ THẦY NGỒI CẠNH CHỈ BÀI:
+   - TUYỆT ĐỐI KHÔNG chào hỏi ("Thầy chào các em", "Chào các em", "Các em quan sát lên đề bài", "Hôm nay thầy sẽ hướng dẫn...").
+   - CẤM văn phong sách giáo khoa cứng nhắc hay đọc đánh số máy móc ("Bước một ta làm...", "Bước hai ta xét...").
+   - Đi thẳng vào điểm mấu chốt ngay giây đầu tiên, dứt khoát, trực quan (VD: "Nhìn vào đồ thị này, đập vào mắt đầu tiên là đường tiệm cận đứng nằm ở ích bằng âm một, nên mình gạch bỏ ngay hai đáp án C và D.").
+   - Tuyệt đối không dùng emoji.
+2. Lời thoại đọc (speech) tối ưu cho ElevenLabs Voice Clone / Edge-TTS:
    - TUYỆT ĐỐI KHÔNG chứa ký hiệu LaTeX thô (\\frac, \\sqrt, ^2, $, \\cdot, \\Leftrightarrow...), KHÔNG dùng ngoặc vuông [[...]] hay dấu gạch đứng |.
-   - Phiên âm chuẩn 100% sang tiếng Việt tự nhiên: đọc số âm là "âm một", "âm hai"; phân số là "a phần b"; biến toán học đọc là "i bằng...", "ích bằng...", "ích tiến tới cộng trừ vô cùng".
+   - Phiên âm chuẩn 100% sang tiếng Việt tự nhiên: số âm đọc là "âm một", "âm hai"; phân số đọc "a phần b"; biến toán học đọc "i bằng...", "ích bằng...", "ích tiến tới cộng trừ vô cùng".
    - TUYỆT ĐỐI không lặp từ hay lặp tên biến liền nhau (không viết "y y bằng", "x x bằng").
-   - Dùng dấu phẩy (,) và dấu chấm (.) tự nhiên để giọng đọc có nhịp ngắt rõ ràng.
-3. Gạch chân giả thiết trực tiếp trên đề bài gốc (promptHighlights):
-   - Ở MỖI bước giải, điền mảng promptHighlights gồm 1 đến 3 cụm từ hoặc biểu thức trích NGUYÊN VĂN từ đề bài gốc mà bước đó đang khai thác.
-   - Ở Bước 0 ("Bước 0: Phân tích giả thiết"), nêu rõ mục tiêu cần tìm, cảnh báo bẫy hay sai và hướng giải tổng quát.
-4. TÔN TRỌNG 100% LỜI GIẢI & NÉT VẼ CỦA GIÁO VIÊN:
-   - Nếu có teacherSolution, BẮT BUỘC giữ nguyên phương pháp giải, công thức giải nhanh và mẹo của giáo viên.
-   - Nếu ảnh gửi kèm ĐÃ CÓ CÁC NÉT VẼ CHÚ THÍCH CỦA GIÁO VIÊN (đường tiệm cận nét đứt, trục tọa độ Oxy, điểm chấm có nhãn theo từng bước [B0], [B1]...):
-     + BẮT BUỘC viết lời giảng khớp 100% với đúng các đường tiệm cận, gốc tọa độ Oxy và tọa độ điểm giáo viên vừa vẽ, đồng bộ đúng số thứ tự bước (stepIndex) mà giáo viên gắn nhãn.
-     + Để imagePins = [] để không vẽ đè lên nét vector giáo viên đã đặt, và viết diagramNote ngắn gọn tương ứng từng bước.
-   - Ở bước cuối cùng chốt đáp án, đặt penAction = { type: "box", target: "board", color: "#DC2626" }.
-5. Công thức trên bảng (boardLatex):
-   - MỌI biểu thức toán học, biến số, phương trình, phân số, giới hạn trong boardLatex BẮT BUỘC bọc trong $...$ hoặc $$...$$.
-   - Chia mỗi ý tính toán thành từng dòng rõ ràng (ngăn cách bằng \\n) để hiệu ứng viết tay từng dòng mượt mà.
-6. GIỮ 100% ẢNH GỐC CỦA ĐỀ THI — KHÔNG VẼ LẠI SVG:
-   - TUYỆT ĐỐI KHÔNG tự bịa tọa độ vẽ lại hình SVG.
-   - Nếu có ảnh gốc KHÔNG có nét vẽ giáo viên: chỉ trả về imagePins thật chắc chắn (0–2 ghim/bước) và diagramNote ngắn gọn; nếu không có ảnh thì để imagePins = [].`;
+   - Ngắt nhịp bằng dấu phẩy (,) và dấu chấm (.) như hơi thở tự nhiên của người nói.
+3. CHỮ VIẾT TAY CÔ ĐỌNG TRÊN GIẤY VỞ IPAD (boardLatex):
+   - Viết thật ngắn gọn, súc tích bằng ký hiệu toán học như thầy viết tay lên giấy nháp sạch (VD: "TCĐ: $x = -1 \\Rightarrow$ loại C, D.", "Đồ thị đi qua $(-2; 4) \\Rightarrow y(-2) = \\frac{-2-2}{-2+1} = 4$ (thỏa mãn).", "$\\Rightarrow$ Chọn A.").
+   - TUYỆT ĐỐI KHÔNG viết các tiền tố máy móc như "Bước 0:", "Bước 1:", "Bước 2:", "Phân tích giả thiết:", "Kết luận:" vào trong boardLatex.
+   - MỌI biểu thức toán học, biến số, phương trình, phân số, giới hạn BẮT BUỘC bọc trong $...$ hoặc $$...$$.
+   - Tách mỗi ý viết thành 1 dòng riêng bằng \\n để trang vở lộ dần tự nhiên theo từng dòng.
+4. BA MÀU MỰC IPAD (inkColor) & GẠCH CHÉO ĐÁP ÁN NHIỄU (crossedOptions):
+   - inkColor = "black": Các bước biến đổi đại số, thay số, tính toán chính.
+   - inkColor = "blue": Công thức nhớ nhanh, định lý áp dụng, nhận xét bẫy hoặc mẹo giải nhanh.
+   - inkColor = "red": Nhấn mạnh kết quả trung gian cốt lõi (kèm penAction = { type: "underline", target: "board", color: "#DC2626" }) và nhịp chốt đáp án cuối cùng (kèm penAction = { type: "circle", target: "board", color: "#DC2626" }).
+   - crossedOptions: Bất cứ nhịp nào suy luận loại được phương án trắc nghiệm sai, liệt kê chữ cái in hoa bị loại (VD: ["C", "D"]) để trình phát lập tức kẻ gạch chéo đỏ lên phương án đó. TUYỆT ĐỐI không bao giờ đưa đáp án đúng vào crossedOptions.
+5. GẠCH CHÂN GIẢ THIẾT TRÊN ĐỀ BÀI (promptHighlights):
+   - Ở mỗi nhịp, điền 1 đến 3 cụm từ hoặc biểu thức trích NGUYÊN VĂN từ đề bài gốc mà nhịp đó đang khai thác.
+6. TÔN TRỌNG 100% LỜI GIẢI & NÉT VẼ CỦA GIÁO VIÊN — CẤM TỰ BỊA TỌA ĐỘ:
+   - Nếu có teacherSolution, BẮT BUỘC bám sát phương pháp giải, công thức và mẹo của giáo viên.
+   - TUYỆT ĐỐI KHÔNG vẽ lại SVG và KHÔNG đoán tọa độ ghim trên ảnh gốc.
+   - Nếu ảnh đính kèm có các nét vẽ chú thích vector của giáo viên (đường tiệm cận nét đứt, trục tọa độ Oxy, điểm chấm theo từng bước), BẮT BUỘC giảng khớp 100% với đúng các nét vẽ và số thứ tự bước giáo viên đã gắn nhãn, kèm diagramNote ngắn gọn dưới ảnh.`;
 
 interface GenerateAiLessonRequest {
   mode?: "full" | "tts_only";
@@ -845,7 +860,7 @@ function normalizeDiagram(imageUrl?: string): AiQuestionDiagram {
   return { type: "none", viewBox: "0 0 360 280", elements: [] };
 }
 
-function normalizePromptHighlights(raw: any): string[] | undefined {
+function normalizePromptHighlights(raw: unknown): string[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const seen = new Set<string>();
   const out: string[] = [];
@@ -861,27 +876,47 @@ function normalizePromptHighlights(raw: any): string[] | undefined {
   return out.length > 0 ? out : undefined;
 }
 
-function normalizeImagePins(raw: any, allowPins: boolean): AiImagePin[] | undefined {
-  if (!allowPins || !Array.isArray(raw)) return undefined;
-  const out: AiImagePin[] = [];
+function normalizeCrossedOptions(raw: unknown, correctAnswer?: string): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const correctKey = String(correctAnswer || "").trim().toUpperCase();
+  const seen = new Set<string>();
+  const out: string[] = [];
+
   for (const item of raw) {
-    if (!item || typeof item !== "object") continue;
-    const x = Number(item.xPercent);
-    const y = Number(item.yPercent);
-    const label = String(item.label || "").trim().slice(0, 48);
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !label) continue;
-    out.push({
-      xPercent: Math.min(96, Math.max(4, Math.round(x * 10) / 10)),
-      yPercent: Math.min(96, Math.max(4, Math.round(y * 10) / 10)),
-      label,
-      color: item.color === "red" ? "red" : "blue"
-    });
-    if (out.length >= 4) break;
+    const cleaned = String(item || "")
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-H]/g, "");
+    if (!cleaned || cleaned.length !== 1) continue;
+    if (correctKey && cleaned === correctKey) continue;
+    if (seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+    if (out.length >= 6) break;
   }
   return out.length > 0 ? out : undefined;
 }
 
-function normalizeTeacherAnnotations(raw: any): TeacherAnnotationItem[] | undefined {
+function normalizeInkColor(raw: unknown, isFinalStep: boolean): AiInkColor {
+  if (raw === "blue" || raw === "red" || raw === "black") return raw;
+  return isFinalStep ? "red" : "black";
+}
+
+/** Gỡ bỏ các tiền tố máy móc như "Bước 1:", "Phân tích giả thiết:" nếu AI lỡ viết vào boardLatex. */
+function stripBoardStepPrefix(rawLatex: string): string {
+  return String(rawLatex || "")
+    .split("\n")
+    .map((line) =>
+      line
+        .replace(/^\s*(?:Bước\s*\d+\s*[:.-]\s*|Phân tích giả thiết\s*[:.-]\s*|Phân tích đề(?:\s*bài)?\s*[:.-]\s*|Kết luận\s*[:.-]\s*)/i, "")
+        .trimEnd()
+    )
+    .filter((line) => line.trim().length > 0)
+    .join("\n")
+    .trim();
+}
+
+function normalizeTeacherAnnotations(raw: unknown): TeacherAnnotationItem[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const allowedKinds = new Set(["dashed_line", "solid_line", "axes", "pin"]);
   const allowedColors = new Set(["red", "blue", "slate"]);
@@ -889,8 +924,8 @@ function normalizeTeacherAnnotations(raw: any): TeacherAnnotationItem[] | undefi
 
   const out: TeacherAnnotationItem[] = [];
   for (let i = 0; i < raw.length; i++) {
-    const item = raw[i];
-    if (!item || typeof item !== "object" || !allowedKinds.has(item.kind)) continue;
+    const item = raw[i] as Record<string, unknown>;
+    if (!item || typeof item !== "object" || !allowedKinds.has(String(item.kind))) continue;
     const x1 = Number(item.x1);
     const y1 = Number(item.y1);
     if (!Number.isFinite(x1) || !Number.isFinite(y1)) continue;
@@ -901,7 +936,9 @@ function normalizeTeacherAnnotations(raw: any): TeacherAnnotationItem[] | undefi
       kind: item.kind as TeacherAnnotationItem["kind"],
       x1: clampPct(x1),
       y1: clampPct(y1),
-      color: allowedColors.has(item.color) ? (item.color as TeacherAnnotationItem["color"]) : "red"
+      color: allowedColors.has(String(item.color))
+        ? (item.color as TeacherAnnotationItem["color"])
+        : "red"
     };
 
     if (item.kind === "dashed_line" || item.kind === "solid_line") {
@@ -939,7 +976,7 @@ function formatTeacherAnnotationsForPrompt(annotations: TeacherAnnotationItem[])
   return annotations
     .map((a) => {
       const lbl = a.label ? ` — nhãn: "${a.label}"` : "";
-      return `- Bước ${a.stepIndex}: ${kindLabel[a.kind]} (màu ${colorLabel[a.color]}, vị trí ${a.x1}%, ${a.y1}%)${lbl}`;
+      return `- Nhịp ${a.stepIndex}: ${kindLabel[a.kind]} (màu ${colorLabel[a.color]}, vị trí ${a.x1}%, ${a.y1}%)${lbl}`;
     })
     .join("\n");
 }
@@ -1013,10 +1050,10 @@ async function synthesizeStepsAndUploadAudio(params: {
   examId: string;
   questionId: string;
   questionLabel: string;
+  correctAnswer?: string;
   edgeVoiceName: string;
   rawSteps: any[];
-  allowAiImagePins: boolean;
-  preserveSpeechRaw?: boolean;
+  preserveRawBoardAndSpeech?: boolean;
 }): Promise<{
   steps: AiLessonStep[];
   totalDurationMs: number;
@@ -1028,10 +1065,10 @@ async function synthesizeStepsAndUploadAudio(params: {
     examId,
     questionId,
     questionLabel,
+    correctAnswer,
     edgeVoiceName,
     rawSteps,
-    allowAiImagePins,
-    preserveSpeechRaw
+    preserveRawBoardAndSpeech
   } = params;
 
   const elevenLabsApiKey = process.env.ELEVENLABS_API_KEY?.trim() || "";
@@ -1089,6 +1126,7 @@ async function synthesizeStepsAndUploadAudio(params: {
   }
 
   let cursorMs = 0;
+  const lastIdx = rawSteps.length - 1;
   const finalizedSteps: AiLessonStep[] = rawSteps.map((st, i) => {
     const rawSpeech = String(st?.speech || "").trim();
     const ttsSpeech = normalizedSpeeches[i];
@@ -1096,6 +1134,11 @@ async function synthesizeStepsAndUploadAudio(params: {
     const startMs = cursorMs;
     const endMs = cursorMs + durationMs;
     cursorMs = endMs;
+
+    const rawBoardLatex = String(st?.boardLatex || "").trim();
+    const cleanBoardLatex = preserveRawBoardAndSpeech
+      ? rawBoardLatex
+      : stripBoardStepPrefix(rawBoardLatex);
 
     const diagramNote =
       typeof st?.diagramNote === "string" && st.diagramNote.trim()
@@ -1106,16 +1149,16 @@ async function synthesizeStepsAndUploadAudio(params: {
       stepIndex: i,
       startMs,
       endMs,
-      boardTitle: String(
-        st?.boardTitle || (i === 0 ? "Bước 0: Phân tích giả thiết" : `Bước ${i}`)
-      ).trim(),
-      boardLatex: String(st?.boardLatex || "").trim(),
-      speech: preserveSpeechRaw ? rawSpeech : ttsSpeech,
+      boardTitle: String(st?.boardTitle || `Ý ${i + 1}`).trim(),
+      boardLatex: cleanBoardLatex,
+      speech: preserveRawBoardAndSpeech ? rawSpeech : ttsSpeech,
       promptHighlights: normalizePromptHighlights(st?.promptHighlights),
-      imagePins: normalizeImagePins(st?.imagePins, allowAiImagePins),
+      crossedOptions: normalizeCrossedOptions(st?.crossedOptions, correctAnswer),
+      inkColor: normalizeInkColor(st?.inkColor, i === lastIdx),
+      imagePins: ALLOW_AI_IMAGE_PINS ? undefined : undefined,
       diagramNote,
       highlightDiagramIds: Array.isArray(st?.highlightDiagramIds)
-        ? st.highlightDiagramIds.map((x: any) => String(x)).filter(Boolean)
+        ? st.highlightDiagramIds.map((x: unknown) => String(x)).filter(Boolean)
         : undefined,
       penAction: normalizePenAction(st?.penAction, i)
     };
@@ -1218,17 +1261,16 @@ export async function POST(req: NextRequest) {
       const teacherAnnotations = normalizeTeacherAnnotations(
         body.annotations ?? existingLesson.annotations
       );
-      const hasBaseImage = Boolean(existingLesson.diagram?.baseImageUrl);
 
       const { steps, totalDurationMs, audioUrl, usedVoiceName, ttsProvider } =
         await synthesizeStepsAndUploadAudio({
           examId,
           questionId,
           questionLabel,
+          correctAnswer: body.correctAnswer ?? existingLesson.correctAnswer,
           edgeVoiceName,
           rawSteps: existingLesson.steps,
-          allowAiImagePins: hasBaseImage && !teacherAnnotations,
-          preserveSpeechRaw: true
+          preserveRawBoardAndSpeech: true
         });
 
       const updatedLesson: AiQuestionLesson = {
@@ -1280,7 +1322,7 @@ export async function POST(req: NextRequest) {
 
     const ai = new GoogleGenAI({ apiKey: geminiApiKey });
 
-    // Ưu tiên ảnh tạm canvas đã vẽ nét của giáo viên (không lưu Storage); nếu không có thì tải ảnh đề gốc
+    // Ưu tiên ảnh tạm canvas đã vẽ nét của giáo viên (KHÔNG lưu Storage); nếu không có thì tải ảnh đề gốc
     const annotatedCanvasPart = parseInlineBase64Image(body.annotatedImageBase64);
     const visionImagePart =
       annotatedCanvasPart || (imageUrl ? await fetchImageAsInlinePart(imageUrl) : null);
@@ -1303,13 +1345,13 @@ export async function POST(req: NextRequest) {
             : "Giáo viên đã gắn các nét vẽ chú thích vector lên ảnh đề gốc.",
           "DANH SÁCH NÉT VẼ CỦA GIÁO VIÊN (BẮT BUỘC GIẢNG KHỚP 100%):",
           formatTeacherAnnotationsForPrompt(teacherAnnotations as TeacherAnnotationItem[]),
-          `Hãy biên kịch ít nhất ${minStepsTarget} bước (từ Bước 0 đến Bước ${minStepsTarget - 1}) sao cho mỗi bước nhắc đúng các đường tiệm cận / hệ trục Oxy / điểm mà giáo viên đã gắn cho bước đó. Để imagePins=[] (không tạo ghim đè lên nét vẽ giáo viên).`
+          `Hãy biên kịch ít nhất ${minStepsTarget} nhịp giảng (stepIndex từ 0 đến ${minStepsTarget - 1}) sao cho mỗi nhịp nhắc đúng các đường tiệm cận / hệ trục Oxy / điểm mà giáo viên đã gắn cho nhịp đó và viết diagramNote ngắn gọn dưới ảnh.`
         ].join("\n")
       : imageUrl
         ? visionImagePart
-          ? "Ảnh gốc đề thi: ĐÃ ĐÍNH KÈM TRONG MESSAGE NÀY. Hãy đọc kỹ hình ảnh, có thể đặt 0-2 imagePins (xPercent, yPercent 0..100) thật chính xác và viết diagramNote ngắn gọn. TUYỆT ĐỐI không vẽ lại SVG."
-          : `Ảnh gốc đề thi (${imageUrl}): Không tải được ảnh, hãy để imagePins=[] và chỉ viết diagramNote ngắn gọn.`
-        : "Ảnh gốc đề thi: Không có (để imagePins=[]).";
+          ? "Ảnh gốc đề thi: ĐÃ ĐÍNH KÈM TRONG MESSAGE NÀY. Hãy đọc kỹ đồ thị/hình vẽ trên ảnh và viết diagramNote ngắn gọn dưới ảnh cho các nhịp cần nhìn hình. TUYỆT ĐỐI không vẽ lại SVG và không tự đoán tọa độ ghim."
+          : `Ảnh gốc đề thi (${imageUrl}): Không tải được ảnh, chỉ viết diagramNote ngắn gọn dựa trên dữ kiện đề bài.`
+        : "Ảnh gốc đề thi: Không có (để diagramNote rỗng).";
 
     const userPrompt = [
       `THÔNG TIN CÂU HỎI (${questionLabel}):`,
@@ -1319,9 +1361,9 @@ export async function POST(req: NextRequest) {
       imageInstruction,
       teacherSolution
         ? `LỜI GIẢI & MẸO CỦA GIÁO VIÊN (BẮT BUỘC BÁM SÁT 100%):\n${teacherSolution}`
-        : "Lời giải giáo viên: Chưa có, hãy giải theo phương pháp chuẩn sách giáo khoa THPT dễ hiểu nhất.",
+        : "Lời giải giáo viên: Chưa có, hãy giải ngắn gọn, dễ hiểu theo tư duy thi trắc nghiệm THPT.",
       "",
-      `Hãy xuất JSON gồm topicTag và ${minStepsTarget} đến 6 steps. KHÔNG chào hỏi ở đầu câu, vào thẳng phân tích giả thiết, điền đầy đủ promptHighlights nguyên văn từ đề bài ở mỗi bước và phiên âm speech chuẩn tiếng Việt tự nhiên.`
+      `Hãy xuất JSON gồm topicTag và ${minStepsTarget} đến 6 steps. Giọng nói tự nhiên như thầy ngồi cạnh viết iPad, KHÔNG chào hỏi, KHÔNG ghi "Bước 1:" trong boardLatex, điền rõ inkColor (black/blue/red), crossedOptions khi loại đáp án nhiễu, và promptHighlights nguyên văn từ đề bài.`
     ].join("\n\n");
 
     const contentParts: Array<
@@ -1371,9 +1413,9 @@ export async function POST(req: NextRequest) {
         examId,
         questionId,
         questionLabel,
+        correctAnswer,
         edgeVoiceName,
-        rawSteps,
-        allowAiImagePins: Boolean(imageUrl && visionImagePart && !hasTeacherAnnotations)
+        rawSteps
       });
 
     const lesson: AiQuestionLesson = {
