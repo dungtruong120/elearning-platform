@@ -8,14 +8,10 @@ import {
   Download,
   ZoomIn,
   ZoomOut,
-  RotateCcw,
-  CheckCircle2,
-  XCircle,
   AlertTriangle,
-  Sparkles,
   FileText,
-  Award,
-  Eye
+  Play,
+  PenTool
 } from "lucide-react";
 import katex from "katex";
 import "katex/dist/katex.min.css";
@@ -31,6 +27,8 @@ export interface PaperReviewViewProps {
   exam: any;
   profile?: Profile | null;
   onBack: () => void;
+  /** Nhảy thẳng tới bài giảng AI của câu tương ứng trong trình phát HomeworkVideoPlayer. */
+  onWatchAiQuestion?: (questionNumber: number) => void;
 }
 
 function sanitizeLatexForPaperReview(tex: string): string {
@@ -87,7 +85,8 @@ export function PaperReviewView({
   attempt,
   exam,
   profile,
-  onBack
+  onBack,
+  onWatchAiQuestion
 }: PaperReviewViewProps) {
   const [zoomScale, setZoomScale] = useState<number>(1);
   const [focusedQuestionOrder, setFocusedQuestionOrder] = useState<number | null>(null);
@@ -104,35 +103,55 @@ export function PaperReviewView({
     return null;
   }, [attempt, exam]);
 
-  // Trích xuất danh sách câu hỏi đầy đủ (bao gồm cả prompt và lời giải từ đề gốc)
+  // Trích xuất danh sách câu hỏi đầy đủ (gồm prompt, lời giải và trạng thái ai_lesson)
   const enrichedQuestions = useMemo(() => {
     const rawSections =
-      exam?.data || exam?.sections || (Array.isArray(exam?.questions) ? [{ questions: exam.questions }] : []);
+      exam?.data ||
+      exam?.sections ||
+      (Array.isArray(exam?.questions) ? [{ questions: exam.questions }] : []);
 
     const flatExamQuestions: any[] = [];
     if (Array.isArray(rawSections)) {
       rawSections.forEach((sec: any) => {
-        (sec?.questions || []).forEach((q: any) => {
-          flatExamQuestions.push({
-            ...q,
-            sectionTitle: sec?.section_title || ""
+        if (Array.isArray(sec?.questions)) {
+          sec.questions.forEach((q: any) => {
+            flatExamQuestions.push({
+              ...q,
+              sectionTitle: sec?.section_title || ""
+            });
           });
-        });
+        } else if (sec && typeof sec === "object") {
+          flatExamQuestions.push(sec);
+        }
       });
     }
 
     const details = reviewSummary?.questionDetails || [];
     return details.map((d, idx) => {
       const matchedQ = flatExamQuestions[idx] || {};
+
+      const rawAiLesson = matchedQ?.ai_lesson;
+      const hasAiLesson = Boolean(
+        rawAiLesson && Array.isArray(rawAiLesson.steps) && rawAiLesson.steps.length > 0
+      );
+      const aiQuestionNumber = Number(rawAiLesson?.questionNumber) || d.questionOrder;
+
       return {
         ...d,
-        prompt: matchedQ.prompt_html || matchedQ.prompt || matchedQ.text || `Câu hỏi số ${d.questionOrder}`,
+        prompt:
+          matchedQ.prompt_html ||
+          matchedQ.prompt ||
+          matchedQ.content ||
+          matchedQ.text ||
+          `Câu hỏi số ${d.questionOrder}`,
         explanation:
           matchedQ.solution_html ||
           matchedQ.solution ||
           matchedQ.explanation ||
           "Đang cập nhật lời giải chi tiết.",
-        options: Array.isArray(matchedQ.options) ? matchedQ.options : []
+        options: Array.isArray(matchedQ.options) ? matchedQ.options : [],
+        hasAiLesson,
+        aiQuestionNumber
       };
     });
   }, [exam, reviewSummary]);
@@ -255,20 +274,21 @@ export function PaperReviewView({
       className="fixed inset-0 z-[150] bg-[#F8FAFC] flex flex-col overflow-hidden font-sans text-left text-slate-800"
     >
       {/* 1. HEADER COMPACT */}
-      <header className="h-15 px-4 sm:px-6 bg-white border-b border-slate-200 flex items-center justify-between gap-3 shrink-0 shadow-2xs z-20">
+      <header className="h-15 px-4 sm:px-6 bg-white border-b border-slate-200/90 flex items-center justify-between gap-3 shrink-0 shadow-2xs z-20">
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={onBack}
-            className="px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700 flex items-center gap-1.5 transition cursor-pointer shrink-0"
+            className="px-3 py-1.5 rounded-xl bg-[#F8FAFC] hover:bg-slate-100 border border-slate-200/90 text-xs font-bold text-slate-700 flex items-center gap-1.5 transition cursor-pointer shrink-0"
           >
             <ArrowLeft className="w-4 h-4" /> Quay lại
           </button>
 
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="px-2 py-0.5 rounded-md bg-blue-50 text-[#1D4ED8] border border-blue-200 text-[10px] font-black uppercase">
-                📄 Bài làm trên giấy
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 text-[#1D4ED8] border border-blue-200 text-[10px] font-black uppercase">
+                <FileText className="w-3 h-3" />
+                <span>Bài làm trên giấy</span>
               </span>
               <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold">
                 Mã đề: {detectedCode}
@@ -369,6 +389,7 @@ export function PaperReviewView({
                 }}
                 className="relative rounded-xl overflow-hidden shadow-2xl border border-slate-700 bg-white shrink-0"
               >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={scanImageUrl}
                   alt="Ảnh bài làm trên giấy"
@@ -395,12 +416,12 @@ export function PaperReviewView({
                           b.status === "correct"
                             ? "#10B981"
                             : b.status === "wrong"
-                            ? "#EF4444"
-                            : b.status === "expected_missed"
-                            ? "#3B82F6"
-                            : b.status === "ambiguous"
-                            ? "#F59E0B"
-                            : "#6366F1";
+                              ? "#EF4444"
+                              : b.status === "expected_missed"
+                                ? "#3B82F6"
+                                : b.status === "ambiguous"
+                                  ? "#F59E0B"
+                                  : "#6366F1";
 
                         return (
                           <g key={b.id}>
@@ -422,10 +443,10 @@ export function PaperReviewView({
                                 b.status === "correct"
                                   ? "rgba(16, 185, 129, 0.24)"
                                   : b.status === "wrong"
-                                  ? "rgba(239, 68, 68, 0.24)"
-                                  : b.status === "ambiguous"
-                                  ? "rgba(245, 158, 11, 0.24)"
-                                  : "none"
+                                    ? "rgba(239, 68, 68, 0.24)"
+                                    : b.status === "ambiguous"
+                                      ? "rgba(245, 158, 11, 0.24)"
+                                      : "none"
                               }
                               stroke={strokeColor}
                               strokeWidth={2}
@@ -448,10 +469,10 @@ export function PaperReviewView({
         {/* CỘT PHẢI (6 CỘT): BẢNG ĐIỂM TỪNG PHẦN & LỜI GIẢI CHI TIẾT */}
         <div className="lg:col-span-6 flex flex-col min-h-0 bg-[#F8FAFC]">
           {/* KHỐI TỔNG HỢP ĐIỂM SỐ */}
-          <div className="p-4 sm:p-5 bg-white border-b border-slate-200 space-y-3 shrink-0">
+          <div className="p-4 sm:p-5 bg-white border-b border-slate-200/90 space-y-3 shrink-0">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
-                <div className="w-14 h-14 rounded-2xl bg-blue-600 text-white flex flex-col items-center justify-center shadow-sm">
+                <div className="w-14 h-14 rounded-2xl bg-[#1D4ED8] text-white flex flex-col items-center justify-center shadow-sm">
                   <span className="text-[9px] font-bold uppercase opacity-80">ĐIỂM SỐ</span>
                   <span className="text-xl font-black leading-none mt-0.5">
                     {Number(reviewSummary?.score ?? attempt.score ?? 0).toFixed(2)}
@@ -463,23 +484,30 @@ export function PaperReviewView({
                   </h3>
                   <p className="text-xs text-slate-500 font-semibold">
                     Đúng {reviewSummary?.correctCount ?? attempt.correctCount ?? 0} câu • Sai{" "}
-                    {reviewSummary?.wrongCount ?? 0} câu • Trống {reviewSummary?.skippedCount ?? 0} câu
+                    {reviewSummary?.wrongCount ?? 0} câu • Trống {reviewSummary?.skippedCount ?? 0}{" "}
+                    câu
                   </p>
                 </div>
               </div>
 
               {reviewSummary && (
                 <div className="flex items-center gap-2 text-xs">
-                  <div className="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-center">
-                    <span className="text-[9px] font-bold text-slate-400 uppercase block">Phần I</span>
+                  <div className="px-2.5 py-1.5 rounded-xl bg-[#F8FAFC] border border-slate-200/90 text-center">
+                    <span className="text-[9px] font-bold text-slate-400 uppercase block">
+                      Phần I
+                    </span>
                     <span className="font-black text-slate-800">{reviewSummary.part1Score}đ</span>
                   </div>
-                  <div className="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-center">
-                    <span className="text-[9px] font-bold text-slate-400 uppercase block">Phần II</span>
+                  <div className="px-2.5 py-1.5 rounded-xl bg-[#F8FAFC] border border-slate-200/90 text-center">
+                    <span className="text-[9px] font-bold text-slate-400 uppercase block">
+                      Phần II
+                    </span>
                     <span className="font-black text-slate-800">{reviewSummary.part2Score}đ</span>
                   </div>
-                  <div className="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-center">
-                    <span className="text-[9px] font-bold text-slate-400 uppercase block">Phần III</span>
+                  <div className="px-2.5 py-1.5 rounded-xl bg-[#F8FAFC] border border-slate-200/90 text-center">
+                    <span className="text-[9px] font-bold text-slate-400 uppercase block">
+                      Phần III
+                    </span>
                     <span className="font-black text-slate-800">{reviewSummary.part3Score}đ</span>
                   </div>
                 </div>
@@ -487,7 +515,7 @@ export function PaperReviewView({
             </div>
 
             {/* BỘ LỌC PHẦN THI */}
-            <div className="flex items-center gap-1.5 pt-1">
+            <div className="flex items-center gap-1.5 pt-1 flex-wrap">
               {[
                 { val: "all", label: `Tất cả (${enrichedQuestions.length})` },
                 { val: 1, label: "Phần I: Trắc nghiệm" },
@@ -515,6 +543,7 @@ export function PaperReviewView({
             {filteredQuestions.map((q) => {
               const isCorrect = q.status === "correct";
               const isWrong = q.status === "wrong" || q.status === "partial";
+              const isSkipped = !isCorrect && !isWrong;
               const isFocused = focusedQuestionOrder === q.questionOrder;
 
               return (
@@ -525,14 +554,14 @@ export function PaperReviewView({
                     isFocused
                       ? "ring-2 ring-[#1D4ED8] border-[#1D4ED8]"
                       : isCorrect
-                      ? "border-emerald-200 hover:border-emerald-300"
-                      : isWrong
-                      ? "border-rose-200 hover:border-rose-300"
-                      : "border-slate-200"
+                        ? "border-emerald-200 hover:border-emerald-300"
+                        : isWrong
+                          ? "border-rose-200 hover:border-rose-300"
+                          : "border-slate-200/90"
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-100">
-                    <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-100">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="px-2.5 py-0.5 rounded-md bg-blue-50 text-[#1D4ED8] font-black text-xs border border-blue-200">
                         Câu {q.questionOrder}
                       </span>
@@ -546,25 +575,47 @@ export function PaperReviewView({
                       )}
                     </div>
 
-                    <span
-                      className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase border ${
-                        isCorrect
-                          ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {q.hasAiLesson && onWatchAiQuestion && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onWatchAiQuestion(q.aiQuestionNumber);
+                          }}
+                          className={
+                            "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer " +
+                            (isWrong || isSkipped
+                              ? "bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] border-[#1D4ED8]/40 ring-1 ring-[#1D4ED8]/15"
+                              : "bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] border-blue-200")
+                          }
+                          title={`Mở Bảng giảng AI và phát ngay Câu ${q.questionOrder}`}
+                        >
+                          <Play className="w-3 h-3 fill-[#1D4ED8] text-[#1D4ED8]" />
+                          <span>Nghe thầy giảng câu này</span>
+                        </button>
+                      )}
+
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase border ${
+                          isCorrect
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                            : q.status === "partial"
+                              ? "bg-amber-50 text-amber-700 border-amber-200"
+                              : isWrong
+                                ? "bg-rose-50 text-[#DC2626] border-rose-200"
+                                : "bg-slate-100 text-slate-600 border-slate-200"
+                        }`}
+                      >
+                        {isCorrect
+                          ? `Chính xác (+${q.pointsEarned}đ)`
                           : q.status === "partial"
-                          ? "bg-amber-50 text-amber-700 border-amber-200"
-                          : isWrong
-                          ? "bg-rose-50 text-rose-700 border-rose-200"
-                          : "bg-slate-100 text-slate-600 border-slate-200"
-                      }`}
-                    >
-                      {isCorrect
-                        ? `✓ Chính xác (+${q.pointsEarned}đ)`
-                        : q.status === "partial"
-                        ? `Đúng một phần (+${q.pointsEarned}đ)`
-                        : isWrong
-                        ? "✕ Tô sai (0đ)"
-                        : "○ Bỏ trống"}
-                    </span>
+                            ? `Đúng một phần (+${q.pointsEarned}đ)`
+                            : isWrong
+                              ? "Tô sai (0đ)"
+                              : "Bỏ trống"}
+                      </span>
+                    </div>
                   </div>
 
                   <PaperMathContent content={q.prompt} />
@@ -577,8 +628,8 @@ export function PaperReviewView({
                           isCorrect
                             ? "bg-emerald-50 text-emerald-700 border-emerald-300"
                             : isWrong
-                            ? "bg-rose-50 text-rose-700 border-rose-300"
-                            : "bg-slate-100 text-slate-600 border-slate-300"
+                              ? "bg-rose-50 text-[#DC2626] border-rose-300"
+                              : "bg-slate-100 text-slate-600 border-slate-300"
                         }`}
                       >
                         {q.studentAnswerDisplay}
@@ -594,9 +645,10 @@ export function PaperReviewView({
                   </div>
 
                   {q.explanation && (
-                    <div className="mt-2.5 p-3 rounded-xl bg-amber-50/70 border border-amber-200/80 space-y-1">
-                      <div className="text-[11px] font-extrabold text-amber-800 flex items-center gap-1">
-                        <Sparkles className="w-3.5 h-3.5 text-amber-600" /> Lời giải chi tiết:
+                    <div className="mt-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-slate-200/90 space-y-1">
+                      <div className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5">
+                        <PenTool className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                        <span>Lời giải chi tiết:</span>
                       </div>
                       <PaperMathContent content={q.explanation} />
                     </div>
