@@ -1,7 +1,7 @@
 /**
  * Kiểu dữ liệu chuẩn cho hệ thống Bảng Giảng AI Tương Tác (Tâm Chí Tài EduNexus).
- * Kịch bản JSON nhẹ (~8 KB/câu) lưu trong cột `data` (JSONB), audio MP3 48kbps
- * lưu trên Supabase Storage bucket `exam-media`.
+ * Kịch bản JSON nhẹ (~8 KB/câu) lưu trong cột `data` (JSONB), audio MP3 (ElevenLabs
+ * 22.05kHz 32kbps hoặc Edge-TTS 24kHz 48kbps) lưu trên Supabase Storage bucket `exam-media`.
  */
 
 /** Thao tác của cây bút stylus khi nhấn mạnh từ khóa đề bài hoặc kết quả trên bảng. */
@@ -9,7 +9,7 @@ export interface AiPenAction {
   type: "none" | "underline" | "circle" | "box";
   /**
    * Vị trí bút nhấn mạnh:
-   * - "prompt": khoanh / gạch chân cụm từ khóa ngay trên đề bài gốc (Bước 0).
+   * - "prompt": khoanh / gạch chân cụm từ khóa ngay trên đề bài gốc.
    * - "board" (mặc định): gạch chân / đóng khung dòng kết quả trên bảng lời giải.
    */
   target?: "board" | "prompt";
@@ -19,7 +19,19 @@ export interface AiPenAction {
   color?: string;
 }
 
-/** Một phần tử nét vẽ SVG chuẩn sách giáo khoa (nét mảnh #1E293B, strokeWidth 1.5). */
+/** Ghim chú thích trực quan theo tọa độ phần trăm (0–100) đè trực tiếp lên ảnh gốc của đề thi. */
+export interface AiImagePin {
+  /** Tọa độ ngang theo phần trăm chiều rộng ảnh gốc (0–100). */
+  xPercent: number;
+  /** Tọa độ dọc theo phần trăm chiều cao ảnh gốc (0–100). */
+  yPercent: number;
+  /** Nhãn chú thích ngắn gọn (hỗ trợ $...$ KaTeX), VD: "TCĐ: $x = -1$". */
+  label: string;
+  /** Màu ghim định vị: xanh dương học thuật ("blue") hoặc đỏ nhấn mạnh ("red"). */
+  color?: "blue" | "red";
+}
+
+/** Một phần tử nét vẽ SVG (dùng cho bộ bài giảng mẫu tích hợp sẵn). */
 export interface AiDiagramElement {
   id: string;
   kind: "path" | "line" | "circle" | "point" | "label";
@@ -56,7 +68,7 @@ export interface AiQuestionDiagram {
   type: "svg_vector" | "image_overlay" | "none";
   /** Mặc định "0 0 360 280". */
   viewBox?: string;
-  /** Ảnh gốc trích từ file đề Word (khi type = "image_overlay"). */
+  /** Ảnh gốc trích từ file đề Word (giữ 100% ảnh gốc khi type = "image_overlay"). */
   baseImageUrl?: string;
   elements: AiDiagramElement[];
 }
@@ -67,16 +79,20 @@ export interface AiLessonStep {
   startMs: number;
   /** Mốc kết thúc trong nội bộ câu hỏi (ms). */
   endMs: number;
-  /** Lời giảng sư phạm tiếng Việt tự nhiên (không chứa LaTeX thô) cho Edge-TTS. */
+  /** Lời giảng sư phạm tiếng Việt tự nhiên (không chứa LaTeX thô) cho ElevenLabs / Edge-TTS. */
   speech: string;
-  /** Nhãn bước ngắn gọn, VD: "Bước 0: Phân tích đề bài". */
+  /** Nhãn bước ngắn gọn, VD: "Bước 0: Phân tích giả thiết". */
   boardTitle?: string;
   /** Nội dung lời giải & công thức KaTeX viết lên bảng ($...$, $$...$$). */
   boardLatex: string;
-  /** Danh sách id các nét vẽ ở cột hình vẽ cần tô sáng đồng bộ. */
-  highlightDiagramIds?: string[];
-  /** Chú thích trực quan ngắn gọn (10-14 từ, hỗ trợ $...$) hiển thị dưới hình vẽ ở bước này. */
+  /** Các cụm từ nguyên văn trên đề bài gốc cần gạch chân/bôi vàng ở bước này. */
+  promptHighlights?: string[];
+  /** Các ghim chỉ dẫn trực quan theo tọa độ % (0–100) đè trực tiếp lên ảnh đề gốc. */
+  imagePins?: AiImagePin[];
+  /** Chú thích trực quan ngắn gọn (hỗ trợ $...$) hiển thị bên dưới ảnh ở bước này. */
   diagramNote?: string;
+  /** Danh sách id các nét vẽ SVG cần tô sáng đồng bộ (cho bộ câu mẫu). */
+  highlightDiagramIds?: string[];
   penAction?: AiPenAction;
 }
 
@@ -93,10 +109,12 @@ export interface AiQuestionLesson {
   correctAnswer?: string;
   /** Lời giải & mẹo giải nhanh của giáo viên làm nguồn chuẩn để AI bám sát. */
   teacherSolution?: string;
-  /** Link file MP3 thật trên Supabase Storage (Edge-TTS). Rỗng khi dùng fallback. */
+  /** Link file MP3 thật trên Supabase Storage (ElevenLabs hoặc Edge-TTS). */
   audioUrl?: string;
-  /** Tên giọng đọc Edge-TTS, mặc định "vi-VN-NamMinhNeural". */
+  /** Tên giọng đọc hoặc ElevenLabs Voice ID đã dùng để thu âm. */
   voiceName?: string;
+  /** Nhà cung cấp TTS đã tạo file âm thanh ("elevenlabs" | "edge_tts" | "none"). */
+  ttsProvider?: "elevenlabs" | "edge_tts" | "none";
   totalDurationMs: number;
   diagram?: AiQuestionDiagram;
   steps: AiLessonStep[];
