@@ -29,6 +29,7 @@ import type {
   AiDiagramElement,
   AiInkColor,
   AiLessonStep,
+  AiQuestionDiagram,
   AiQuestionLesson,
   TeacherAnnotationItem,
   VirtualTimelineSegment
@@ -40,13 +41,105 @@ interface StatementVerdict {
   isTrue: boolean;
 }
 
+type MathSceneColor = "slate" | "blue" | "red";
+
+interface Space3DPoint {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  z: number;
+  stepIndex: number;
+  color?: MathSceneColor;
+  dropToOxy?: boolean;
+  heightLabel?: string;
+}
+
+interface Space3DSegment {
+  fromId: string;
+  toId: string;
+  stepIndex: number;
+  dashed?: boolean;
+  arrow?: boolean;
+  color?: MathSceneColor;
+  label?: string;
+}
+
+interface Space3DScene {
+  mode: "space_3d";
+  showAxes: boolean;
+  xLabel?: string;
+  yLabel?: string;
+  zLabel?: string;
+  showOxyPlane?: boolean;
+  points: Space3DPoint[];
+  segments: Space3DSegment[];
+}
+
+interface Function2DVerticalAsymptote {
+  x: number;
+  label: string;
+  stepIndex: number;
+  color?: "red" | "blue";
+}
+
+interface Function2DHorizontalAsymptote {
+  y: number;
+  label: string;
+  stepIndex: number;
+  color?: "red" | "blue";
+}
+
+interface Function2DKeyPoint {
+  x: number;
+  y: number;
+  label: string;
+  stepIndex: number;
+  dashedGuides?: boolean;
+}
+
+interface Function2DScene {
+  mode: "function_2d";
+  expression: string;
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
+  verticalAsymptotes?: Function2DVerticalAsymptote[];
+  horizontalAsymptotes?: Function2DHorizontalAsymptote[];
+  keyPoints?: Function2DKeyPoint[];
+}
+
+interface DetectedVertexBox {
+  label: string;
+  /** Native Gemini Vision bounding box `[ymin, xmin, ymax, xmax]` trên thang 0–1000. */
+  box2d: [number, number, number, number];
+}
+
+interface ImageScanScene {
+  mode: "image_scan";
+  detectedVertices: DetectedVertexBox[];
+}
+
+type MathScene = Space3DScene | Function2DScene | ImageScanScene;
+
 type StudioDiagramElement = Omit<AiDiagramElement, "kind"> & {
   kind: AiDiagramElement["kind"] | "arrow" | "polyline";
   points?: string;
 };
 
+type StudioQuestionDiagram = AiQuestionDiagram & {
+  mathScene?: MathScene;
+};
+
 type StudioLessonStep = AiLessonStep & {
   statementVerdicts?: StatementVerdict[];
+  highlightLabels?: string[];
+};
+
+type StudioQuestionLesson = AiQuestionLesson & {
+  diagram?: StudioQuestionDiagram;
+  mathScene?: MathScene;
 };
 
 /* ------------------------------------------------------------------ */
@@ -826,41 +919,6 @@ const pt = (
   o: Partial<AiDiagramElement> = {}
 ): AiDiagramElement => ({ id, kind: "point", cx, cy, r: 3.5, ...o });
 
-const arw = (
-  id: string,
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-  o: Partial<StudioDiagramElement> = {}
-): AiDiagramElement =>
-  ({ id, kind: "arrow", x1, y1, x2, y2, ...o }) as unknown as AiDiagramElement;
-
-const gx = (x: number) => 110 + 48 * x;
-const gy = (y: number) => 140 - 22 * y;
-const f3 = (x: number) => x * x * x - 3 * x * x + 2;
-const df3 = (x: number) => 3 * x * x - 6 * x;
-
-function cubicCurvePath(a: number, b: number): string {
-  const p0x = gx(a);
-  const p0y = gy(f3(a));
-  const p3x = gx(b);
-  const p3y = gy(f3(b));
-  const hx = (p3x - p0x) / 3;
-  const k = -22 / 48;
-  const p1x = p0x + hx;
-  const p1y = p0y + hx * k * df3(a);
-  const p2x = p3x - hx;
-  const p2y = p3y - hx * k * df3(b);
-  const n = (v: number) => v.toFixed(2);
-  return (
-    "M" + n(p0x) + " " + n(p0y) +
-    " C" + n(p1x) + " " + n(p1y) +
-    " " + n(p2x) + " " + n(p2y) +
-    " " + n(p3x) + " " + n(p3y)
-  );
-}
-
 export const DEMO_AI_LESSONS: AiQuestionLesson[] = [
   {
     questionId: "demo-q1",
@@ -879,41 +937,20 @@ export const DEMO_AI_LESSONS: AiQuestionLesson[] = [
     diagram: {
       type: "svg_vector",
       viewBox: DEFAULT_VIEWBOX,
-      elements: [
-        arw("axis-x", 20, 140, 344, 140, { stroke: "#334155", strokeWidth: 1.2 }),
-        arw("axis-y", 110, 272, 110, 12, { stroke: "#334155", strokeWidth: 1.2 }),
-        tx("lbl-x", 338, 158, "x"),
-        tx("lbl-y", 119, 20, "y"),
-        tx("lbl-o", 96, 154, "O"),
-        {
-          id: "curve",
-          kind: "path",
-          d: cubicCurvePath(-1.2, 3.2),
-          stroke: INK,
-          strokeWidth: 1.5,
-          drawAtStep: 0
-        },
-        pt("pt-max", gx(0), gy(2), { drawAtStep: 1 }),
-        tx("lbl-max", 118, 92, "CĐ(0; 2)", { drawAtStep: 1 }),
-        tx("lbl-ymax", 94, 100, "2", { drawAtStep: 1 }),
-        ln("guide-min-x", gx(2), gy(-2), gx(2), 140, {
-          dashed: true,
-          stroke: "#64748B",
-          strokeWidth: 1.1,
-          drawAtStep: 2
-        }),
-        ln("guide-min-y", gx(2), gy(-2), 110, gy(-2), {
-          dashed: true,
-          stroke: "#64748B",
-          strokeWidth: 1.1,
-          drawAtStep: 2
-        }),
-        tx("lbl-xmin", gx(2) - 3, 153, "2", { drawAtStep: 2 }),
-        tx("lbl-ymin", 84, gy(-2) + 4, "\u22122", { drawAtStep: 2 }),
-        pt("pt-min", gx(2), gy(-2), { drawAtStep: 2 }),
-        tx("lbl-min", gx(2) + 8, gy(-2) + 14, "CT(2; \u22122)", { drawAtStep: 2 })
-      ]
-    },
+      elements: [],
+      mathScene: {
+        mode: "function_2d",
+        expression: "x*x*x - 3*x*x + 2",
+        xMin: -1.6,
+        xMax: 3.6,
+        yMin: -4.2,
+        yMax: 4.2,
+        keyPoints: [
+          { x: 0, y: 2, label: "CĐ(0; 2)", stepIndex: 1, dashedGuides: false },
+          { x: 2, y: -2, label: "CT(2; -2)", stepIndex: 2, dashedGuides: true }
+        ]
+      }
+    } as StudioQuestionDiagram,
     steps: [
       {
         stepIndex: 0,
@@ -986,51 +1023,37 @@ $\Rightarrow$ Chọn C.`,
     diagram: {
       type: "svg_vector",
       viewBox: DEFAULT_VIEWBOX,
-      elements: [
-        {
-          id: "base-fill",
-          kind: "path",
-          d: "M70 220 L190 250 L300 205 Z",
-          fill: "rgba(217,119,6,0.14)",
-          stroke: "none",
-          strokeWidth: 0,
-          onlyWhenHighlighted: true
-        },
-        ln("ab", 70, 220, 190, 250, { stroke: INK, strokeWidth: 1.5 }),
-        ln("bc", 190, 250, 300, 205, { stroke: INK, strokeWidth: 1.5 }),
-        ln("ac", 70, 220, 300, 205, {
-          dashed: true,
-          dashArray: "4 3",
-          stroke: "#64748B",
-          strokeWidth: 1.2
-        }),
-        {
-          id: "right-b",
-          kind: "path",
-          d: "M176.4 246.6 L189.4 241.3 L203 244.7",
-          stroke: INK,
-          strokeWidth: 1.1
-        },
-        tx("lbl-a", 52, 232, "A"),
-        tx("lbl-b", 186, 270, "B"),
-        tx("lbl-c", 306, 206, "C"),
-        tx("lbl-len-a", 122, 258, "a", { fill: "#475569" }),
-        tx("lbl-len-a3", 262, 240, "a\u221A3", { fill: "#475569" }),
-        ln("sa", 70, 220, 70, 50, { stroke: INK, strokeWidth: 1.5, drawAtStep: 0 }),
-        ln("sb", 70, 50, 190, 250, { stroke: INK, strokeWidth: 1.5, drawAtStep: 0 }),
-        ln("sc", 70, 50, 300, 205, { stroke: INK, strokeWidth: 1.5, drawAtStep: 0 }),
-        tx("lbl-s", 58, 46, "S", { drawAtStep: 0 }),
-        {
-          id: "right-a",
-          kind: "path",
-          d: "M70 206 L83.6 209.4 L83.6 223.4",
-          stroke: INK,
-          strokeWidth: 1.1,
-          drawAtStep: 0
-        },
-        tx("lbl-len-sa", 32, 138, "h = 2a", { drawAtStep: 0, fill: "#475569" })
-      ]
-    },
+      elements: [],
+      mathScene: {
+        mode: "space_3d",
+        showAxes: false,
+        showOxyPlane: true,
+        points: [
+          { id: "A", label: "A", x: 0, y: 0, z: 0, stepIndex: 0, color: "slate" },
+          { id: "B", label: "B", x: 1.35, y: 0.45, z: 0, stepIndex: 0, color: "slate" },
+          { id: "C", label: "C", x: 0.15, y: 2.35, z: 0, stepIndex: 0, color: "slate" },
+          {
+            id: "S",
+            label: "S",
+            x: 0,
+            y: 0,
+            z: 2.1,
+            stepIndex: 0,
+            color: "blue",
+            dropToOxy: true,
+            heightLabel: "h = 2a"
+          }
+        ],
+        segments: [
+          { fromId: "A", toId: "B", stepIndex: 0, color: "slate", label: "a" },
+          { fromId: "B", toId: "C", stepIndex: 0, color: "slate", label: "a\u221A3" },
+          { fromId: "A", toId: "C", stepIndex: 0, dashed: true, color: "slate" },
+          { fromId: "S", toId: "A", stepIndex: 0, color: "blue" },
+          { fromId: "S", toId: "B", stepIndex: 0, color: "slate" },
+          { fromId: "S", toId: "C", stepIndex: 0, color: "slate" }
+        ]
+      }
+    } as StudioQuestionDiagram,
     steps: [
       {
         stepIndex: 0,
@@ -1834,36 +1857,1362 @@ function DiagramElementView({
   return <path d={el.d} {...common} />;
 }
 
-/** Khung hình đề gốc duy nhất bên phải (nền trắng, không tiêu đề thừa, đồng bộ đúng nhịp từng bước). */
+/* ------------------------------------------------------------------ */
+/* Engine Toán Học 2D/3D Thuần Quyết Định + Scan box_2d Ảnh Gốc        */
+/* ------------------------------------------------------------------ */
+
+const SCENE_COLOR_HEX: Record<MathSceneColor, string> = {
+  slate: "#1E293B",
+  blue: "#1D4ED8",
+  red: "#DC2626"
+};
+
+type MathTok =
+  | { type: "num"; value: number }
+  | { type: "var" }
+  | { type: "func"; name: string }
+  | { type: "op"; op: "+" | "-" | "*" | "/" | "^" }
+  | { type: "lparen" }
+  | { type: "rparen" }
+  | { type: "comma" };
+
+const SAFE_UNARY_FUNCS: Record<string, (v: number) => number> = {
+  sin: Math.sin,
+  cos: Math.cos,
+  tan: Math.tan,
+  sqrt: Math.sqrt,
+  abs: Math.abs,
+  log: Math.log,
+  ln: Math.log,
+  exp: Math.exp,
+  cbrt: Math.cbrt
+};
+
+/**
+ * Trình phân tích & tính toán biểu thức toán học an toàn 100% (KHÔNG dùng eval / new Function,
+ * tương thích tuyệt đối Content-Security-Policy trên Next.js production).
+ */
+function compileSafeMathExpression(rawExpr: string): ((x: number) => number) | null {
+  const src = String(rawExpr || "")
+    .trim()
+    .replace(/^[yY]\s*=\s*/, "")
+    .replace(/^f\s*\(\s*x\s*\)\s*=\s*/i, "")
+    .replace(/\u2212/g, "-")
+    .replace(/\*\*/g, "^")
+    .trim();
+
+  if (!src || src.length > 200) return null;
+
+  const rawTokens: MathTok[] = [];
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (/\d/.test(ch) || (ch === "." && i + 1 < src.length && /\d/.test(src[i + 1]))) {
+      let j = i;
+      while (j < src.length && /[\d.]/.test(src[j])) j += 1;
+      if (j < src.length && (src[j] === "e" || src[j] === "E")) {
+        let k = j + 1;
+        if (k < src.length && (src[k] === "+" || src[k] === "-")) k += 1;
+        if (k < src.length && /\d/.test(src[k])) {
+          while (k < src.length && /\d/.test(src[k])) k += 1;
+          j = k;
+        }
+      }
+      const val = Number(src.slice(i, j));
+      if (!Number.isFinite(val)) return null;
+      rawTokens.push({ type: "num", value: val });
+      i = j;
+      continue;
+    }
+    if (/[A-Za-z_]/.test(ch)) {
+      let j = i;
+      while (j < src.length && /[A-Za-z0-9_.]/.test(src[j])) j += 1;
+      const ident = src.slice(i, j);
+      i = j;
+
+      if (ident === "x" || ident === "X") {
+        rawTokens.push({ type: "var" });
+        continue;
+      }
+      if (ident === "pi" || ident === "PI" || ident === "Math.PI") {
+        rawTokens.push({ type: "num", value: Math.PI });
+        continue;
+      }
+      if (ident === "e" || ident === "E" || ident === "Math.E") {
+        rawTokens.push({ type: "num", value: Math.E });
+        continue;
+      }
+      const fnName = ident.startsWith("Math.") ? ident.slice(5) : ident;
+      if (fnName === "pow" || fnName in SAFE_UNARY_FUNCS) {
+        rawTokens.push({ type: "func", name: fnName });
+        continue;
+      }
+      return null;
+    }
+    if (ch === "+" || ch === "-" || ch === "*" || ch === "/" || ch === "^") {
+      rawTokens.push({ type: "op", op: ch });
+      i += 1;
+      continue;
+    }
+    if (ch === "(") {
+      rawTokens.push({ type: "lparen" });
+      i += 1;
+      continue;
+    }
+    if (ch === ")") {
+      rawTokens.push({ type: "rparen" });
+      i += 1;
+      continue;
+    }
+    if (ch === ",") {
+      rawTokens.push({ type: "comma" });
+      i += 1;
+      continue;
+    }
+    return null;
+  }
+
+  if (rawTokens.length === 0) return null;
+
+  // Chèn dấu nhân ngầm nếu có dạng `3x`, `2(x+1)`, `(x-1)(x+1)`
+  const tokens: MathTok[] = [];
+  for (let t = 0; t < rawTokens.length; t++) {
+    const cur = rawTokens[t];
+    const prev = tokens[tokens.length - 1];
+    if (
+      prev &&
+      (prev.type === "num" || prev.type === "var" || prev.type === "rparen") &&
+      (cur.type === "var" || cur.type === "func" || cur.type === "lparen")
+    ) {
+      tokens.push({ type: "op", op: "*" });
+    }
+    tokens.push(cur);
+  }
+
+  type EvalFn = (x: number) => number;
+  let pos = 0;
+
+  const peek = (): MathTok | undefined => tokens[pos];
+  const consume = (): MathTok | undefined => tokens[pos++];
+
+  const parseExpr = (): EvalFn | null => {
+    let left = parseTerm();
+    if (!left) return null;
+    while (true) {
+      const tk = peek();
+      if (tk && tk.type === "op" && (tk.op === "+" || tk.op === "-")) {
+        consume();
+        const right = parseTerm();
+        if (!right) return null;
+        const l = left;
+        const r = right;
+        left = tk.op === "+" ? (x) => l(x) + r(x) : (x) => l(x) - r(x);
+      } else {
+        break;
+      }
+    }
+    return left;
+  };
+
+  const parseTerm = (): EvalFn | null => {
+    let left = parseUnary();
+    if (!left) return null;
+    while (true) {
+      const tk = peek();
+      if (tk && tk.type === "op" && (tk.op === "*" || tk.op === "/")) {
+        consume();
+        const right = parseUnary();
+        if (!right) return null;
+        const l = left;
+        const r = right;
+        left = tk.op === "*" ? (x) => l(x) * r(x) : (x) => l(x) / r(x);
+      } else {
+        break;
+      }
+    }
+    return left;
+  };
+
+  const parseUnary = (): EvalFn | null => {
+    const tk = peek();
+    if (tk && tk.type === "op" && (tk.op === "+" || tk.op === "-")) {
+      consume();
+      const inner = parseUnary();
+      if (!inner) return null;
+      return tk.op === "-" ? (x) => -inner(x) : inner;
+    }
+    return parsePower();
+  };
+
+  const parsePower = (): EvalFn | null => {
+    const base = parsePrimary();
+    if (!base) return null;
+    const tk = peek();
+    if (tk && tk.type === "op" && tk.op === "^") {
+      consume();
+      const exp = parseUnary();
+      if (!exp) return null;
+      return (x) => Math.pow(base(x), exp(x));
+    }
+    return base;
+  };
+
+  const parsePrimary = (): EvalFn | null => {
+    const tk = peek();
+    if (!tk) return null;
+    if (tk.type === "num") {
+      consume();
+      const v = tk.value;
+      return () => v;
+    }
+    if (tk.type === "var") {
+      consume();
+      return (x) => x;
+    }
+    if (tk.type === "func") {
+      consume();
+      const open = consume();
+      if (!open || open.type !== "lparen") return null;
+      const arg1 = parseExpr();
+      if (!arg1) return null;
+
+      if (tk.name === "pow") {
+        const sep = consume();
+        if (!sep || sep.type !== "comma") return null;
+        const arg2 = parseExpr();
+        if (!arg2) return null;
+        const close = consume();
+        if (!close || close.type !== "rparen") return null;
+        return (x) => Math.pow(arg1(x), arg2(x));
+      }
+
+      const close = consume();
+      if (!close || close.type !== "rparen") return null;
+      const fn = SAFE_UNARY_FUNCS[tk.name];
+      if (!fn) return null;
+      return (x) => fn(arg1(x));
+    }
+    if (tk.type === "lparen") {
+      consume();
+      const inner = parseExpr();
+      if (!inner) return null;
+      const close = consume();
+      if (!close || close.type !== "rparen") return null;
+      return inner;
+    }
+    return null;
+  };
+
+  const compiled = parseExpr();
+  if (!compiled || pos !== tokens.length) return null;
+  return compiled;
+}
+
+/** Vẽ mũi tên vector sắc nét từ (x1, y1) -> (x2, y2), không dùng `<marker>` để tránh trùng ID. */
+function SvgVectorArrow({
+  x1,
+  y1,
+  x2,
+  y2,
+  stroke,
+  strokeWidth = 1.5,
+  dashed = false,
+  dashArray = "4 3",
+  visible = true
+}: {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  stroke: string;
+  strokeWidth?: number;
+  dashed?: boolean;
+  dashArray?: string;
+  visible?: boolean;
+}) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy);
+  if (len < 1) return null;
+
+  const angle = Math.atan2(dy, dx);
+  const headLen = Math.min(8.5, Math.max(5.5, len * 0.2));
+  const spread = 0.42;
+  const ax1 = x2 - headLen * Math.cos(angle - spread);
+  const ay1 = y2 - headLen * Math.sin(angle - spread);
+  const ax2 = x2 - headLen * Math.cos(angle + spread);
+  const ay2 = y2 - headLen * Math.sin(angle + spread);
+  const shaftEndX = len > headLen ? x2 - headLen * 0.72 * Math.cos(angle) : x2;
+  const shaftEndY = len > headLen ? y2 - headLen * 0.72 * Math.sin(angle) : y2;
+
+  const fade = "opacity 0.45s ease, stroke 0.25s ease";
+  const lineStyle: React.CSSProperties = dashed
+    ? { strokeDasharray: dashArray, opacity: visible ? 1 : 0, transition: fade }
+    : {
+        strokeDasharray: 1,
+        strokeDashoffset: visible ? 0 : 1,
+        transition: "stroke-dashoffset 0.75s ease-out, opacity 0.35s ease"
+      };
+
+  return (
+    <g>
+      <line
+        x1={x1}
+        y1={y1}
+        x2={shaftEndX}
+        y2={shaftEndY}
+        stroke={stroke}
+        strokeWidth={strokeWidth}
+        strokeLinecap="round"
+        pathLength={dashed ? undefined : 1}
+        style={lineStyle}
+      />
+      <polygon
+        points={`${x2.toFixed(1)},${y2.toFixed(1)} ${ax1.toFixed(1)},${ay1.toFixed(1)} ${ax2.toFixed(1)},${ay2.toFixed(1)}`}
+        fill={stroke}
+        style={{ opacity: visible ? 1 : 0, transition: fade }}
+      />
+    </g>
+  );
+}
+
+/** Chế độ A (`space_3d`): Bộ chiếu trục đo 3D -> 2D chuẩn xác (u = y - 0.48x, v = z - 0.34x), tự căn Bounding Box. */
+function Space3DSceneView({
+  scene,
+  questionId,
+  questionLabel,
+  effectiveStep,
+  hasStarted
+}: {
+  scene: Space3DScene;
+  questionId: string;
+  questionLabel: string;
+  effectiveStep: number;
+  hasStarted: boolean;
+}) {
+  const computed = useMemo(() => {
+    const pts = scene.points ?? [];
+    const xyExtent = Math.max(
+      1,
+      ...pts.map((p) => Math.max(Math.abs(p.x), Math.abs(p.y)))
+    );
+    const zExtent = Math.max(0, ...pts.map((p) => Math.abs(p.z)));
+    // Nếu bài thực tế có cao độ rất nhỏ so với khoảng cách ngang (VD A(20; 10; 0,9)),
+    // nâng nhẹ tỷ lệ hiển thị trục z để đường gióng độ cao và ký hiệu góc vuông sắc nét, rõ ràng.
+    const zScale =
+      zExtent > 0 && zExtent < xyExtent * 0.14 ? (xyExtent * 0.22) / zExtent : 1;
+
+    const projectRaw = (x: number, y: number, z: number) => ({
+      u: y - 0.48 * x,
+      v: z * zScale - 0.34 * x
+    });
+
+    const sampleUV: Array<{ u: number; v: number }> = [];
+    for (const p of pts) {
+      sampleUV.push(projectRaw(p.x, p.y, p.z));
+      if (p.dropToOxy) sampleUV.push(projectRaw(p.x, p.y, 0));
+    }
+
+    const maxPosX = Math.max(1.5, ...pts.map((p) => p.x));
+    const maxPosY = Math.max(1.5, ...pts.map((p) => p.y));
+    const maxPosZ = Math.max(1.5, ...pts.map((p) => p.z * zScale));
+    const minNegX = Math.min(0, ...pts.map((p) => p.x));
+    const minNegY = Math.min(0, ...pts.map((p) => p.y));
+    const minNegZ = Math.min(0, ...pts.map((p) => p.z * zScale));
+
+    const axisXEnd = maxPosX * 1.24;
+    const axisYEnd = maxPosY * 1.24;
+    const axisZEnd = (maxPosZ * 1.26) / zScale;
+    const axisXStart = minNegX < -0.1 ? minNegX * 1.15 : 0;
+    const axisYStart = minNegY < -0.1 ? minNegY * 1.15 : 0;
+    const axisZStart = minNegZ < -0.1 ? (minNegZ * 1.15) / zScale : 0;
+
+    if (scene.showAxes) {
+      sampleUV.push(projectRaw(0, 0, 0));
+      sampleUV.push(projectRaw(axisXEnd, 0, 0));
+      sampleUV.push(projectRaw(0, axisYEnd, 0));
+      sampleUV.push(projectRaw(0, 0, axisZEnd));
+      if (axisXStart < 0) sampleUV.push(projectRaw(axisXStart, 0, 0));
+      if (axisYStart < 0) sampleUV.push(projectRaw(0, axisYStart, 0));
+      if (axisZStart < 0) sampleUV.push(projectRaw(0, 0, axisZStart));
+    }
+
+    let planeCorners3D: Array<[number, number, number]> | null = null;
+    if (scene.showOxyPlane && (pts.length > 0 || scene.showAxes)) {
+      const xs = pts.map((p) => p.x);
+      const ys = pts.map((p) => p.y);
+      if (scene.showAxes) {
+        xs.push(0, axisXEnd * 0.85);
+        ys.push(0, axisYEnd * 0.85);
+      }
+      const x0 = Math.min(...xs);
+      const x1 = Math.max(...xs);
+      const y0 = Math.min(...ys);
+      const y1 = Math.max(...ys);
+      const padX = Math.max(0.35, (x1 - x0) * 0.14);
+      const padY = Math.max(0.35, (y1 - y0) * 0.14);
+      const gx0 = x0 - (scene.showAxes && x0 >= 0 ? 0 : padX);
+      const gx1 = x1 + padX;
+      const gy0 = y0 - (scene.showAxes && y0 >= 0 ? 0 : padY);
+      const gy1 = y1 + padY;
+      planeCorners3D = [
+        [gx0, gy0, 0],
+        [gx1, gy0, 0],
+        [gx1, gy1, 0],
+        [gx0, gy1, 0]
+      ];
+      planeCorners3D.forEach(([px, py, pz]) => sampleUV.push(projectRaw(px, py, pz)));
+    }
+
+    if (sampleUV.length === 0) {
+      sampleUV.push({ u: -1, v: -1 }, { u: 1, v: 1 });
+    }
+
+    let uMin = Infinity;
+    let uMax = -Infinity;
+    let vMin = Infinity;
+    let vMax = -Infinity;
+    for (const s of sampleUV) {
+      if (s.u < uMin) uMin = s.u;
+      if (s.u > uMax) uMax = s.u;
+      if (s.v < vMin) vMin = s.v;
+      if (s.v > vMax) vMax = s.v;
+    }
+
+    // Căn khít toàn bộ hình 3D + nhãn vào vùng an toàn [36..324] x [32..248]
+    const safeW = 288;
+    const safeH = 216;
+    const uSpan = Math.max(uMax - uMin, 1e-3);
+    const vSpan = Math.max(vMax - vMin, 1e-3);
+    const scale = Math.min(safeW / uSpan, safeH / vSpan);
+    const uMid = (uMin + uMax) / 2;
+    const vMid = (vMin + vMax) / 2;
+    const cx = 180;
+    const cy = 140;
+
+    const toScreen = (x: number, y: number, z: number) => {
+      const { u, v } = projectRaw(x, y, z);
+      return {
+        sx: cx + (u - uMid) * scale,
+        sy: cy - (v - vMid) * scale
+      };
+    };
+
+    const pointMap = new Map<string, { sx: number; sy: number; p?: Space3DPoint }>();
+    const projectedPoints = pts.map((p) => {
+      const pos = toScreen(p.x, p.y, p.z);
+      const foot = p.dropToOxy ? toScreen(p.x, p.y, 0) : null;
+      pointMap.set(p.id, { sx: pos.sx, sy: pos.sy, p });
+      return { p, sx: pos.sx, sy: pos.sy, foot };
+    });
+
+    const origin = toScreen(0, 0, 0);
+    if (scene.showAxes && !pointMap.has("O")) {
+      pointMap.set("O", { sx: origin.sx, sy: origin.sy });
+    }
+
+    // Tâm hình học để tự động đẩy nhãn điểm ra phía ngoài, tránh đè lên cạnh vẽ
+    const centroidX =
+      projectedPoints.length > 0
+        ? projectedPoints.reduce((acc, it) => acc + it.sx, 0) / projectedPoints.length
+        : 180;
+    const centroidY =
+      projectedPoints.length > 0
+        ? projectedPoints.reduce((acc, it) => acc + it.sy, 0) / projectedPoints.length
+        : 140;
+
+    return {
+      origin,
+      axisX: { start: toScreen(axisXStart, 0, 0), end: toScreen(axisXEnd, 0, 0) },
+      axisY: { start: toScreen(0, axisYStart, 0), end: toScreen(0, axisYEnd, 0) },
+      axisZ: { start: toScreen(0, 0, axisZStart), end: toScreen(0, 0, axisZEnd) },
+      planePointsStr: planeCorners3D
+        ? planeCorners3D
+            .map(([px, py, pz]) => {
+              const s = toScreen(px, py, pz);
+              return `${s.sx.toFixed(1)},${s.sy.toFixed(1)}`;
+            })
+            .join(" ")
+        : null,
+      planeLabelPos: planeCorners3D
+        ? toScreen(planeCorners3D[2][0], planeCorners3D[2][1], 0)
+        : null,
+      projectedPoints,
+      pointMap,
+      centroidX,
+      centroidY
+    };
+  }, [scene]);
+
+  const fade = "opacity 0.45s ease, stroke 0.25s ease, fill 0.25s ease";
+
+  return (
+    <svg
+      key={questionId + "-3d"}
+      viewBox={DEFAULT_VIEWBOX}
+      className="absolute inset-0 w-full h-full"
+      preserveAspectRatio="xMidYMid meet"
+      role="img"
+      aria-label={"Hình không gian 3D " + questionLabel}
+    >
+      {/* Mặt phẳng (Oxy) màu xanh nhạt nếu có hình chiếu */}
+      {computed.planePointsStr && (
+        <g>
+          <polygon
+            points={computed.planePointsStr}
+            fill="rgba(29, 78, 216, 0.06)"
+            stroke="rgba(29, 78, 216, 0.26)"
+            strokeWidth={1}
+            strokeDasharray="4 3"
+          />
+          {computed.planeLabelPos && (
+            <text
+              x={clamp(computed.planeLabelPos.sx - 6, 20, 344)}
+              y={clamp(computed.planeLabelPos.sy - 4, 18, 268)}
+              textAnchor="end"
+              fontSize={9.5}
+              className="font-sans"
+              fill="#64748B"
+              style={{
+                paintOrder: "stroke",
+                stroke: "#FFFFFF",
+                strokeWidth: 3.5,
+                strokeLinejoin: "round"
+              }}
+            >
+              (Oxy)
+            </text>
+          )}
+        </g>
+      )}
+
+      {/* Hệ trục tọa độ Oxyz chuẩn */}
+      {scene.showAxes && (
+        <g>
+          <SvgVectorArrow
+            x1={computed.axisX.start.sx}
+            y1={computed.axisX.start.sy}
+            x2={computed.axisX.end.sx}
+            y2={computed.axisX.end.sy}
+            stroke="#334155"
+            strokeWidth={1.2}
+          />
+          <SvgVectorArrow
+            x1={computed.axisY.start.sx}
+            y1={computed.axisY.start.sy}
+            x2={computed.axisY.end.sx}
+            y2={computed.axisY.end.sy}
+            stroke="#334155"
+            strokeWidth={1.2}
+          />
+          <SvgVectorArrow
+            x1={computed.axisZ.start.sx}
+            y1={computed.axisZ.start.sy}
+            x2={computed.axisZ.end.sx}
+            y2={computed.axisZ.end.sy}
+            stroke="#334155"
+            strokeWidth={1.2}
+          />
+          <text
+            x={clamp(computed.axisX.end.sx - 4, 14, 344)}
+            y={clamp(computed.axisX.end.sy + 14, 18, 270)}
+            textAnchor={computed.axisX.end.sx < 95 ? "start" : "end"}
+            fontSize={10.5}
+            fontWeight={600}
+            className={scene.xLabel && scene.xLabel.length > 2 ? "font-sans" : "font-serif italic"}
+            fill="#334155"
+            style={{
+              paintOrder: "stroke",
+              stroke: "#FFFFFF",
+              strokeWidth: 3.5,
+              strokeLinejoin: "round"
+            }}
+          >
+            {scene.xLabel || "x"}
+          </text>
+          <text
+            x={clamp(computed.axisY.end.sx + 4, 18, 348)}
+            y={clamp(computed.axisY.end.sy + 13, 18, 270)}
+            textAnchor={computed.axisY.end.sx > 275 ? "end" : "start"}
+            fontSize={10.5}
+            fontWeight={600}
+            className={scene.yLabel && scene.yLabel.length > 2 ? "font-sans" : "font-serif italic"}
+            fill="#334155"
+            style={{
+              paintOrder: "stroke",
+              stroke: "#FFFFFF",
+              strokeWidth: 3.5,
+              strokeLinejoin: "round"
+            }}
+          >
+            {scene.yLabel || "y"}
+          </text>
+          <text
+            x={clamp(computed.axisZ.end.sx + 8, 18, 344)}
+            y={clamp(computed.axisZ.end.sy + 4, 16, 268)}
+            textAnchor={computed.axisZ.end.sx > 275 ? "end" : "start"}
+            fontSize={10.5}
+            fontWeight={600}
+            className={scene.zLabel && scene.zLabel.length > 2 ? "font-sans" : "font-serif italic"}
+            fill="#334155"
+            style={{
+              paintOrder: "stroke",
+              stroke: "#FFFFFF",
+              strokeWidth: 3.5,
+              strokeLinejoin: "round"
+            }}
+          >
+            {scene.zLabel || "z"}
+          </text>
+          <text
+            x={clamp(computed.origin.sx - 10, 12, 346)}
+            y={clamp(computed.origin.sy - 6, 16, 268)}
+            textAnchor="end"
+            fontSize={11.5}
+            className="font-serif italic"
+            fill="#334155"
+            style={{
+              paintOrder: "stroke",
+              stroke: "#FFFFFF",
+              strokeWidth: 3.5,
+              strokeLinejoin: "round"
+            }}
+          >
+            O
+          </text>
+        </g>
+      )}
+
+      {/* Các đoạn nối, cạnh khuất nét đứt và vectơ chuyển động */}
+      {(scene.segments ?? []).map((seg, idx) => {
+        const a = computed.pointMap.get(seg.fromId);
+        const b = computed.pointMap.get(seg.toId);
+        if (!a || !b) return null;
+
+        const visible = seg.stepIndex <= effectiveStep;
+        const isCurrent = hasStarted && seg.stepIndex === effectiveStep;
+        const stroke = SCENE_COLOR_HEX[seg.color ?? "slate"];
+        const strokeWidth = isCurrent ? 1.9 : seg.dashed ? 1.25 : 1.5;
+
+        const mx = (a.sx + b.sx) / 2;
+        const my = (a.sy + b.sy) / 2;
+        const dx = b.sx - a.sx;
+        const dy = b.sy - a.sy;
+        const len = Math.hypot(dx, dy) || 1;
+        const nx = -dy / len;
+        const ny = dx / len;
+        const lblX = clamp(mx + nx * 10, 18, 342);
+        const lblY = clamp(my + ny * 10, 16, 268);
+
+        return (
+          <g key={`${questionId}-3d-seg-${idx}`}>
+            {seg.arrow ? (
+              <SvgVectorArrow
+                x1={a.sx}
+                y1={a.sy}
+                x2={b.sx}
+                y2={b.sy}
+                stroke={stroke}
+                strokeWidth={strokeWidth}
+                dashed={Boolean(seg.dashed)}
+                dashArray="4 3"
+                visible={visible}
+              />
+            ) : (
+              <line
+                x1={a.sx}
+                y1={a.sy}
+                x2={b.sx}
+                y2={b.sy}
+                stroke={stroke}
+                strokeWidth={strokeWidth}
+                strokeLinecap="round"
+                pathLength={seg.dashed ? undefined : 1}
+                style={
+                  seg.dashed
+                    ? {
+                        strokeDasharray: "4 3",
+                        opacity: visible ? 1 : 0,
+                        transition: fade
+                      }
+                    : {
+                        strokeDasharray: 1,
+                        strokeDashoffset: visible ? 0 : 1,
+                        transition: "stroke-dashoffset 0.75s ease-out, stroke 0.25s ease"
+                      }
+                }
+              />
+            )}
+            {seg.label && (
+              <text
+                x={lblX}
+                y={lblY}
+                textAnchor="middle"
+                fontSize={10.5}
+                fontWeight={isCurrent ? 700 : 500}
+                className="font-sans"
+                fill={stroke}
+                style={{
+                  opacity: visible ? 1 : 0,
+                  paintOrder: "stroke",
+                  stroke: "#FFFFFF",
+                  strokeWidth: 3.5,
+                  strokeLinejoin: "round",
+                  transition: fade
+                }}
+              >
+                {seg.label}
+              </text>
+            )}
+          </g>
+        );
+      })}
+
+      {/* Đường gióng nét đứt xuống (Oxy) kèm ký hiệu góc vuông và nhãn cao độ */}
+      {computed.projectedPoints.map(({ p, sx, sy, foot }) => {
+        if (!foot || Math.abs(p.z) < 1e-6) return null;
+        const visible = p.stepIndex <= effectiveStep;
+        const dirY = sy < foot.sy ? -1 : 1;
+        const sq = Math.min(7, Math.max(4, Math.abs(foot.sy - sy) * 0.25));
+        const sqDirX = foot.sx > 290 ? -1 : 1;
+        const midY = (sy + foot.sy) / 2;
+        const labelRight = foot.sx < 268;
+
+        return (
+          <g key={`${questionId}-3d-drop-${p.id}`} style={{ opacity: visible ? 1 : 0, transition: fade }}>
+            <line
+              x1={sx}
+              y1={sy}
+              x2={foot.sx}
+              y2={foot.sy}
+              stroke="#64748B"
+              strokeWidth={1.2}
+              strokeDasharray="4 3"
+              strokeLinecap="round"
+            />
+            <path
+              d={`M ${(foot.sx + sq * sqDirX).toFixed(1)} ${foot.sy.toFixed(1)} L ${(foot.sx + sq * sqDirX).toFixed(1)} ${(foot.sy + sq * dirY).toFixed(1)} L ${foot.sx.toFixed(1)} ${(foot.sy + sq * dirY).toFixed(1)}`}
+              fill="none"
+              stroke="#64748B"
+              strokeWidth={1}
+            />
+            <circle cx={foot.sx} cy={foot.sy} r={2.3} fill="#64748B" />
+            {p.heightLabel && (
+              <text
+                x={clamp(foot.sx + (labelRight ? 7 : -7), 16, 344)}
+                y={clamp(midY + 3, 16, 268)}
+                textAnchor={labelRight ? "start" : "end"}
+                fontSize={10.5}
+                fontWeight={600}
+                className="font-sans"
+                fill="#475569"
+                style={{
+                  paintOrder: "stroke",
+                  stroke: "#FFFFFF",
+                  strokeWidth: 3.5,
+                  strokeLinejoin: "round"
+                }}
+              >
+                {p.heightLabel}
+              </text>
+            )}
+          </g>
+        );
+      })}
+
+      {/* Chấm điểm & nhãn tự đẩy hướng ra ngoài tâm hình */}
+      {computed.projectedPoints.map(({ p, sx, sy }) => {
+        const visible = p.stepIndex <= effectiveStep;
+        const isCurrent = hasStarted && p.stepIndex === effectiveStep;
+        const fill = SCENE_COLOR_HEX[p.color ?? "slate"];
+
+        let dx = sx - computed.centroidX;
+        let dy = sy - computed.centroidY;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 4) {
+          dx = 0.6;
+          dy = -0.8;
+        } else {
+          dx /= dist;
+          dy /= dist;
+        }
+
+        const lx = clamp(sx + dx * 12, 16, 344);
+        const ly = clamp(sy + dy * 12 + (dy > 0.35 ? 4 : 0), 16, 268);
+        const anchor = dx < -0.35 ? "end" : dx > 0.35 ? "start" : "middle";
+        const isSingleLetter = /^[A-Za-z]'?$/.test(p.label.trim());
+
+        return (
+          <g key={`${questionId}-3d-pt-${p.id}`} style={{ opacity: visible ? 1 : 0, transition: fade }}>
+            <circle
+              cx={sx}
+              cy={sy}
+              r={isCurrent ? 4.1 : 3.3}
+              fill={fill}
+              stroke="#FFFFFF"
+              strokeWidth={1.1}
+            />
+            <text
+              x={lx}
+              y={ly}
+              textAnchor={anchor}
+              fontSize={isSingleLetter ? 12.5 : 10.5}
+              fontWeight={isCurrent ? 700 : 600}
+              className={isSingleLetter ? "font-serif italic" : "font-sans"}
+              fill={fill}
+              style={{
+                paintOrder: "stroke",
+                stroke: "#FFFFFF",
+                strokeWidth: 3.5,
+                strokeLinejoin: "round"
+              }}
+            >
+              {p.label}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+/** Chế độ B (`function_2d`): Lấy mẫu 240 điểm, tự ngắt tại tiệm cận đứng, vẽ tiệm cận & điểm đặc biệt theo từng bước. */
+function Function2DSceneView({
+  scene,
+  questionId,
+  questionLabel,
+  overlayEffectiveStep,
+  hasStarted
+}: {
+  scene: Function2DScene;
+  questionId: string;
+  questionLabel: string;
+  overlayEffectiveStep: number;
+  hasStarted: boolean;
+}) {
+  const clipId = `fn2d-clip-${questionId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+
+  const computed = useMemo(() => {
+    const fn = compileSafeMathExpression(scene.expression);
+    const padL = 34;
+    const padR = 26;
+    const padT = 24;
+    const padB = 26;
+    const plotW = 360 - padL - padR; // 300
+    const plotH = 280 - padT - padB; // 230
+
+    const xMin = scene.xMin;
+    const xMax = scene.xMax > scene.xMin ? scene.xMax : scene.xMin + 10;
+    const yMin = scene.yMin;
+    const yMax = scene.yMax > scene.yMin ? scene.yMax : scene.yMin + 10;
+    const xSpan = xMax - xMin;
+    const ySpan = yMax - yMin;
+
+    const toX = (x: number) => padL + ((x - xMin) / xSpan) * plotW;
+    const toY = (y: number) => padT + ((yMax - y) / ySpan) * plotH;
+
+    const vaXs = (scene.verticalAsymptotes ?? []).map((a) => a.x);
+    const SAMPLES = 240;
+    const stepX = xSpan / SAMPLES;
+    const paths: string[] = [];
+    let currentPts: Array<[number, number]> = [];
+    let prevX: number | null = null;
+    let prevY: number | null = null;
+
+    const flushBranch = () => {
+      if (currentPts.length >= 2) {
+        const d =
+          `M${currentPts[0][0].toFixed(1)} ${currentPts[0][1].toFixed(1)}` +
+          currentPts
+            .slice(1)
+            .map(([px, py]) => ` L${px.toFixed(1)} ${py.toFixed(1)}`)
+            .join("");
+        paths.push(d);
+      }
+      currentPts = [];
+    };
+
+    if (fn) {
+      for (let i = 0; i <= SAMPLES; i++) {
+        const x = xMin + i * stepX;
+        let y: number;
+        try {
+          y = fn(x);
+        } catch {
+          y = NaN;
+        }
+
+        const nearVA = vaXs.some((vx) => Math.abs(x - vx) < stepX * 0.48);
+        const crossedVA =
+          prevX !== null && vaXs.some((vx) => (prevX! < vx && x > vx) || (prevX! > vx && x < vx));
+        const outOfRange = !Number.isFinite(y) || y < yMin - ySpan * 0.45 || y > yMax + ySpan * 0.45;
+        const hugeJump = prevY !== null && Number.isFinite(y) && Math.abs(y - prevY) > ySpan * 1.05;
+
+        if (nearVA || outOfRange) {
+          flushBranch();
+          prevX = x;
+          prevY = null;
+          continue;
+        }
+        if (crossedVA || hugeJump) {
+          flushBranch();
+        }
+        currentPts.push([toX(x), toY(y)]);
+        prevX = x;
+        prevY = y;
+      }
+      flushBranch();
+    }
+
+    const axisY = yMin <= 0 && yMax >= 0 ? toY(0) : padT + plotH;
+    const axisX = xMin <= 0 && xMax >= 0 ? toX(0) : padL;
+    const originVisible = xMin <= 0 && xMax >= 0 && yMin <= 0 && yMax >= 0;
+
+    return {
+      padL,
+      padT,
+      plotW,
+      plotH,
+      toX,
+      toY,
+      paths,
+      axisX,
+      axisY,
+      originVisible
+    };
+  }, [scene]);
+
+  const fade = "opacity 0.45s ease, stroke 0.25s ease";
+
+  return (
+    <svg
+      key={questionId + "-2d"}
+      viewBox={DEFAULT_VIEWBOX}
+      className="absolute inset-0 w-full h-full"
+      preserveAspectRatio="xMidYMid meet"
+      role="img"
+      aria-label={"Đồ thị hàm số " + questionLabel}
+    >
+      <defs>
+        <clipPath id={clipId}>
+          <rect
+            x={computed.padL - 2}
+            y={computed.padT - 2}
+            width={computed.plotW + 4}
+            height={computed.plotH + 4}
+          />
+        </clipPath>
+      </defs>
+
+      {/* Trục tọa độ Ox, Oy chuẩn SGK */}
+      <SvgVectorArrow
+        x1={computed.padL - 8}
+        y1={computed.axisY}
+        x2={computed.padL + computed.plotW + 14}
+        y2={computed.axisY}
+        stroke="#334155"
+        strokeWidth={1.2}
+      />
+      <SvgVectorArrow
+        x1={computed.axisX}
+        y1={computed.padT + computed.plotH + 8}
+        x2={computed.axisX}
+        y2={computed.padT - 14}
+        stroke="#334155"
+        strokeWidth={1.2}
+      />
+      <text
+        x={computed.padL + computed.plotW + 12}
+        y={clamp(computed.axisY + 14, 18, 272)}
+        textAnchor="end"
+        fontSize={12.5}
+        className="font-serif italic"
+        fill="#334155"
+        style={{ paintOrder: "stroke", stroke: "#FFFFFF", strokeWidth: 3.5, strokeLinejoin: "round" }}
+      >
+        x
+      </text>
+      <text
+        x={clamp(computed.axisX + 9, 14, 344)}
+        y={computed.padT - 6}
+        textAnchor="start"
+        fontSize={12.5}
+        className="font-serif italic"
+        fill="#334155"
+        style={{ paintOrder: "stroke", stroke: "#FFFFFF", strokeWidth: 3.5, strokeLinejoin: "round" }}
+      >
+        y
+      </text>
+      {computed.originVisible && (
+        <text
+          x={clamp(computed.axisX - 7, 10, 346)}
+          y={clamp(computed.axisY + 13, 18, 272)}
+          textAnchor="end"
+          fontSize={12}
+          className="font-serif italic"
+          fill="#334155"
+          style={{ paintOrder: "stroke", stroke: "#FFFFFF", strokeWidth: 3.5, strokeLinejoin: "round" }}
+        >
+          O
+        </text>
+      )}
+
+      {/* Đường cong đồ thị sắc nét (đã tự ngắt tại tiệm cận đứng) */}
+      <g clipPath={`url(#${clipId})`}>
+        {computed.paths.map((d, idx) => (
+          <path
+            key={`${questionId}-curve-${idx}`}
+            d={d}
+            fill="none"
+            stroke={INK}
+            strokeWidth={1.65}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        ))}
+      </g>
+
+      {/* Tiệm cận đứng (nét đứt, nhãn đẩy lệch sang bên cạnh) */}
+      {(scene.verticalAsymptotes ?? []).map((va, idx) => {
+        const sx = computed.toX(va.x);
+        if (sx < computed.padL - 8 || sx > computed.padL + computed.plotW + 8) return null;
+        const visible = va.stepIndex <= overlayEffectiveStep;
+        const stroke = va.color === "blue" ? "#1D4ED8" : PEN_RED;
+        const pushLeft = sx > 250;
+
+        return (
+          <g key={`${questionId}-va-${idx}`} style={{ opacity: visible ? 1 : 0, transition: fade }}>
+            <line
+              x1={sx}
+              y1={computed.padT}
+              x2={sx}
+              y2={computed.padT + computed.plotH}
+              stroke={stroke}
+              strokeWidth={1.5}
+              strokeDasharray="5 3"
+              strokeLinecap="round"
+            />
+            <text
+              x={clamp(sx + (pushLeft ? -6 : 6), 14, 346)}
+              y={computed.padT + 14 + idx * 15}
+              textAnchor={pushLeft ? "end" : "start"}
+              fontSize={11}
+              fontWeight={700}
+              className="font-serif italic"
+              fill={stroke}
+              style={{ paintOrder: "stroke", stroke: "#FFFFFF", strokeWidth: 3.5, strokeLinejoin: "round" }}
+            >
+              {va.label}
+            </text>
+          </g>
+        );
+      })}
+
+      {/* Tiệm cận ngang (nét đứt, nhãn đẩy lệch lên phía trên) */}
+      {(scene.horizontalAsymptotes ?? []).map((ha, idx) => {
+        const sy = computed.toY(ha.y);
+        if (sy < computed.padT - 8 || sy > computed.padT + computed.plotH + 8) return null;
+        const visible = ha.stepIndex <= overlayEffectiveStep;
+        const stroke = ha.color === "blue" ? "#1D4ED8" : PEN_RED;
+        const nearTop = sy < computed.padT + 20;
+
+        return (
+          <g key={`${questionId}-ha-${idx}`} style={{ opacity: visible ? 1 : 0, transition: fade }}>
+            <line
+              x1={computed.padL}
+              y1={sy}
+              x2={computed.padL + computed.plotW}
+              y2={sy}
+              stroke={stroke}
+              strokeWidth={1.5}
+              strokeDasharray="5 3"
+              strokeLinecap="round"
+            />
+            <text
+              x={computed.padL + computed.plotW - 4}
+              y={clamp(sy + (nearTop ? 14 : -6), 16, 268)}
+              textAnchor="end"
+              fontSize={11}
+              fontWeight={700}
+              className="font-serif italic"
+              fill={stroke}
+              style={{ paintOrder: "stroke", stroke: "#FFFFFF", strokeWidth: 3.5, strokeLinejoin: "round" }}
+            >
+              {ha.label}
+            </text>
+          </g>
+        );
+      })}
+
+      {/* Điểm đặc biệt / cực trị + đường gióng tọa độ nét đứt */}
+      {(scene.keyPoints ?? []).map((kp, idx) => {
+        const sx = computed.toX(kp.x);
+        const sy = computed.toY(kp.y);
+        if (
+          sx < computed.padL - 8 ||
+          sx > computed.padL + computed.plotW + 8 ||
+          sy < computed.padT - 8 ||
+          sy > computed.padT + computed.plotH + 8
+        ) {
+          return null;
+        }
+        const visible = kp.stepIndex <= overlayEffectiveStep;
+        const isCurrent = hasStarted && kp.stepIndex === overlayEffectiveStep;
+        const color = isCurrent ? PEN_RED : "#1D4ED8";
+        const pushLeft = sx > 248;
+        const pushDown = sy < 52;
+
+        return (
+          <g key={`${questionId}-kp-${idx}`} style={{ opacity: visible ? 1 : 0, transition: fade }}>
+            {kp.dashedGuides && (
+              <>
+                <line
+                  x1={sx}
+                  y1={sy}
+                  x2={sx}
+                  y2={computed.axisY}
+                  stroke="#64748B"
+                  strokeWidth={1.1}
+                  strokeDasharray="3 3"
+                />
+                <line
+                  x1={sx}
+                  y1={sy}
+                  x2={computed.axisX}
+                  y2={sy}
+                  stroke="#64748B"
+                  strokeWidth={1.1}
+                  strokeDasharray="3 3"
+                />
+              </>
+            )}
+            <circle cx={sx} cy={sy} r={isCurrent ? 4 : 3.3} fill={color} stroke="#FFFFFF" strokeWidth={1.1} />
+            {kp.label && (
+              <text
+                x={clamp(sx + (pushLeft ? -8 : 8), 16, 344)}
+                y={clamp(sy + (pushDown ? 15 : -8), 16, 268)}
+                textAnchor={pushLeft ? "end" : "start"}
+                fontSize={10.5}
+                fontWeight={isCurrent ? 700 : 600}
+                className="font-sans"
+                fill={color}
+                style={{ paintOrder: "stroke", stroke: "#FFFFFF", strokeWidth: 3.5, strokeLinejoin: "round" }}
+              >
+                {kp.label}
+              </text>
+            )}
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+/** Chế độ C (`image_scan`): Chiếu sáng Glow Ring quanh đỉnh từ `box_2d` (0–1000) và nối đường nét đứt giữa 2 đỉnh đang xét. */
+function ImageScanOverlay({
+  questionId,
+  scene,
+  highlightLabels
+}: {
+  questionId: string;
+  scene: ImageScanScene;
+  highlightLabels: string[];
+}) {
+  const matched = useMemo(() => {
+    if (!highlightLabels || highlightLabels.length === 0) return [];
+    const lookup = new Map<string, DetectedVertexBox>();
+    for (const v of scene.detectedVertices) {
+      lookup.set(v.label.trim().toLowerCase(), v);
+    }
+    const out: Array<{ label: string; cx: number; cy: number; size: number }> = [];
+    const seen = new Set<string>();
+    for (const rawLbl of highlightLabels) {
+      const key = String(rawLbl || "").trim().toLowerCase();
+      if (!key || seen.has(key)) continue;
+      const found = lookup.get(key);
+      if (!found) continue;
+      seen.add(key);
+      const [ymin, xmin, ymax, xmax] = found.box2d;
+      const cx = clamp((xmin + xmax) / 20, 2, 98);
+      const cy = clamp((ymin + ymax) / 20, 2, 98);
+      const spanPct = Math.max((xmax - xmin) / 10, (ymax - ymin) / 10);
+      out.push({ label: found.label, cx, cy, size: clamp(spanPct * 1.45, 7, 15) });
+    }
+    return out;
+  }, [scene.detectedVertices, highlightLabels]);
+
+  if (matched.length === 0) return null;
+
+  return (
+    <>
+      {(matched.length === 2 || matched.length === 3) && (
+        <svg
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          className="pointer-events-none absolute inset-0 w-full h-full z-10 overflow-visible"
+          aria-hidden
+        >
+          {matched.length === 2 ? (
+            <motion.path
+              key={`${questionId}-scan-line-${matched[0].label}-${matched[1].label}`}
+              d={`M ${matched[0].cx} ${matched[0].cy} L ${matched[1].cx} ${matched[1].cy}`}
+              initial={{ strokeDashoffset: 18, opacity: 0.25 }}
+              animate={{ strokeDashoffset: 0, opacity: 0.95 }}
+              transition={{ duration: 0.45, ease: "easeOut" }}
+              fill="none"
+              stroke={PEN_RED}
+              strokeWidth={1.75}
+              strokeDasharray="5 3"
+              strokeLinecap="round"
+              vectorEffect="non-scaling-stroke"
+            />
+          ) : (
+            <motion.polygon
+              key={`${questionId}-scan-poly-${matched.map((m) => m.label).join("-")}`}
+              points={matched.map((m) => `${m.cx},${m.cy}`).join(" ")}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 0.35, ease: "easeOut" }}
+              fill="rgba(220, 38, 38, 0.08)"
+              stroke={PEN_RED}
+              strokeWidth={1.25}
+              strokeDasharray="4 3"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
+        </svg>
+      )}
+
+      <div className="pointer-events-none absolute inset-0 z-20 overflow-visible" aria-hidden>
+        {matched.map((v) => (
+          <motion.div
+            key={`${questionId}-scan-ring-${v.label}`}
+            initial={{ opacity: 0, scale: 0.65 }}
+            animate={{ opacity: 1, scale: 1 }}
+            transition={{ duration: 0.3, ease: "easeOut" }}
+            className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#DC2626] bg-[#DC2626]/12 shadow-[0_0_0_4px_rgba(220,38,38,0.18)]"
+            style={{
+              left: `${v.cx}%`,
+              top: `${v.cy}%`,
+              width: `${v.size}%`,
+              aspectRatio: "1 / 1",
+              minWidth: "18px",
+              minHeight: "18px"
+            }}
+          />
+        ))}
+      </div>
+    </>
+  );
+}
+
+/** Component thống nhất `<MathSceneRenderer />`: tự dựng hình 3D (`space_3d`) và đồ thị 2D (`function_2d`). */
+function MathSceneRenderer({
+  scene,
+  questionId,
+  questionLabel,
+  stepIdx,
+  hasStarted,
+  showAll,
+  totalSteps,
+  isFullscreen
+}: {
+  scene: Space3DScene | Function2DScene;
+  questionId: string;
+  questionLabel: string;
+  stepIdx: number;
+  hasStarted: boolean;
+  showAll: boolean;
+  totalSteps: number;
+  isFullscreen: boolean;
+}) {
+  const lastStep = Math.max(0, totalSteps - 1);
+  const spaceEffectiveStep = showAll ? lastStep : hasStarted ? Math.max(stepIdx, 0) : 0;
+  const overlayEffectiveStep = showAll ? lastStep : hasStarted ? stepIdx : -1;
+
+  return (
+    <div
+      className={cn(
+        "relative w-full",
+        isFullscreen ? "max-w-[420px]" : "max-w-[278px]"
+      )}
+      style={{ aspectRatio: "360 / 280" }}
+    >
+      {scene.mode === "space_3d" ? (
+        <Space3DSceneView
+          scene={scene}
+          questionId={questionId}
+          questionLabel={questionLabel}
+          effectiveStep={spaceEffectiveStep}
+          hasStarted={hasStarted}
+        />
+      ) : (
+        <Function2DSceneView
+          scene={scene}
+          questionId={questionId}
+          questionLabel={questionLabel}
+          overlayEffectiveStep={overlayEffectiveStep}
+          hasStarted={hasStarted}
+        />
+      )}
+    </div>
+  );
+}
+
+/** Khung hình đề gốc hoặc Engine dựng hình toán học bên phải (nền trắng, đồng bộ đúng nhịp từng bước). */
 function TopQuestionVisual({
   lesson,
+  mathScene,
   resolvedImageUrl,
   stepIdx,
   hasStarted,
   showAll,
   highlightIds,
+  highlightLabels,
   diagramNote,
   isFullscreen,
   mediaMap
 }: {
   lesson: AiQuestionLesson;
+  mathScene?: MathScene;
   resolvedImageUrl?: string;
   stepIdx: number;
   hasStarted: boolean;
   showAll: boolean;
   highlightIds: Set<string>;
+  highlightLabels: string[];
   diagramNote?: string;
   isFullscreen: boolean;
   mediaMap?: Record<string, string>;
 }) {
   const diagram = lesson.diagram;
+  const teacherAnnotations = Array.isArray(lesson.annotations) ? lesson.annotations : [];
+  const hasTeacherAnnotations = teacherAnnotations.length > 0;
   const hasBaseImage = Boolean(resolvedImageUrl);
-  const hasSvgVector = Boolean(
-    !hasBaseImage && diagram && diagram.type === "svg_vector" && diagram.elements.length > 0
-  );
-  if (!hasBaseImage && !hasSvgVector) return null;
 
-  // Chỉ lộ toàn bộ chú thích khi bật "Hiện toàn bộ lời giải"; trước khi bấm Phát (00:00) giữ hình gốc sạch
+  const canRenderFunction2D = useMemo(() => {
+    if (!mathScene || mathScene.mode !== "function_2d" || hasTeacherAnnotations) return false;
+    return compileSafeMathExpression(mathScene.expression) !== null;
+  }, [mathScene, hasTeacherAnnotations]);
+
+  const useSpace3D = mathScene?.mode === "space_3d";
+  const useFunction2D = canRenderFunction2D && mathScene?.mode === "function_2d";
+  const useImageScan = Boolean(hasBaseImage && mathScene?.mode === "image_scan");
+  const hasLegacySvgVector = Boolean(
+    !useSpace3D &&
+      !useFunction2D &&
+      !hasBaseImage &&
+      diagram &&
+      diagram.type === "svg_vector" &&
+      diagram.elements.length > 0
+  );
+
+  if (!useSpace3D && !useFunction2D && !hasBaseImage && !hasLegacySvgVector) return null;
+
   const annotationEffectiveStep = showAll
     ? Math.max(0, lesson.steps.length - 1)
     : hasStarted
@@ -1874,11 +3223,32 @@ function TopQuestionVisual({
     : hasStarted
       ? Math.max(stepIdx, 0)
       : 0;
-  const teacherAnnotations = Array.isArray(lesson.annotations) ? lesson.annotations : [];
 
   return (
-    <div className="flex flex-col items-center justify-center bg-white">
-      {hasBaseImage ? (
+    <div className="flex flex-col items-center justify-center bg-white w-full">
+      {useSpace3D && mathScene && mathScene.mode === "space_3d" ? (
+        <MathSceneRenderer
+          scene={mathScene}
+          questionId={lesson.questionId}
+          questionLabel={lesson.questionLabel}
+          stepIdx={stepIdx}
+          hasStarted={hasStarted}
+          showAll={showAll}
+          totalSteps={lesson.steps.length}
+          isFullscreen={isFullscreen}
+        />
+      ) : useFunction2D && mathScene && mathScene.mode === "function_2d" ? (
+        <MathSceneRenderer
+          scene={mathScene}
+          questionId={lesson.questionId}
+          questionLabel={lesson.questionLabel}
+          stepIdx={stepIdx}
+          hasStarted={hasStarted}
+          showAll={showAll}
+          totalSteps={lesson.steps.length}
+          isFullscreen={isFullscreen}
+        />
+      ) : hasBaseImage ? (
         <div className="relative inline-block max-w-full leading-none">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
@@ -1889,7 +3259,18 @@ function TopQuestionVisual({
               isFullscreen ? "max-h-[44vh]" : "max-h-[210px] lg:max-h-[240px]"
             )}
           />
-          {teacherAnnotations.length > 0 && (
+          {useImageScan &&
+            mathScene &&
+            mathScene.mode === "image_scan" &&
+            (hasStarted || showAll) &&
+            highlightLabels.length > 0 && (
+              <ImageScanOverlay
+                questionId={lesson.questionId}
+                scene={mathScene}
+                highlightLabels={highlightLabels}
+              />
+            )}
+          {hasTeacherAnnotations && (
             <TeacherAnnotationsOverlay
               questionId={lesson.questionId}
               annotations={teacherAnnotations}
@@ -2226,6 +3607,28 @@ export default function HomeworkVideoPlayer({
     () => new Set(currentStep?.highlightDiagramIds ?? []),
     [currentStep]
   );
+  const activeHighlightLabels = useMemo(() => {
+    if (!lesson) return [] as string[];
+    if (showAllSolution) {
+      const seen = new Set<string>();
+      const out: string[] = [];
+      lesson.steps.forEach((st) => {
+        const list = (st as StudioLessonStep).highlightLabels;
+        if (!Array.isArray(list)) return;
+        list.forEach((lbl) => {
+          const clean = String(lbl || "").trim();
+          const k = clean.toLowerCase();
+          if (clean && !seen.has(k)) {
+            seen.add(k);
+            out.push(clean);
+          }
+        });
+      });
+      return out;
+    }
+    const curLabels = (currentStep as StudioLessonStep | undefined)?.highlightLabels;
+    return Array.isArray(curLabels) ? curLabels : [];
+  }, [lesson, currentStep, showAllSolution]);
   const promptHighlights = useMemo(
     () =>
       buildPromptHighlights(
@@ -2250,15 +3653,22 @@ export default function HomeworkVideoPlayer({
     return extractFirstImageUrlFromPrompt(lesson.promptHtml, mediaMap);
   }, [lesson, mediaMap]);
 
+  const mathScene = useMemo<MathScene | undefined>(() => {
+    if (!lesson) return undefined;
+    const ext = lesson as StudioQuestionLesson;
+    return ext.mathScene ?? ext.diagram?.mathScene;
+  }, [lesson]);
+
   const hasVisual = useMemo(() => {
     if (!lesson) return false;
+    if (mathScene) return true;
     if (resolvedImageUrl) return true;
     return Boolean(
       lesson.diagram &&
         lesson.diagram.type === "svg_vector" &&
         lesson.diagram.elements.length > 0
     );
-  }, [lesson, resolvedImageUrl]);
+  }, [lesson, mathScene, resolvedImageUrl]);
 
   /* ---- Nhận diện Đúng/Sai (a, b, c, d) vs Trắc nghiệm 4 lựa chọn (A, B, C, D) ---- */
   const isTrueFalse = useMemo(() => isTrueFalseQuestion(lesson), [lesson]);
@@ -3208,11 +4618,13 @@ export default function HomeworkVideoPlayer({
             >
               <TopQuestionVisual
                 lesson={lesson}
+                mathScene={mathScene}
                 resolvedImageUrl={resolvedImageUrl}
                 stepIdx={stepIdx}
                 hasStarted={hasStarted}
                 showAll={showAllSolution}
                 highlightIds={highlightIds}
+                highlightLabels={activeHighlightLabels}
                 diagramNote={currentStep?.diagramNote}
                 isFullscreen={isFullscreen}
                 mediaMap={mediaMap}
