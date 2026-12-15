@@ -29,6 +29,7 @@ import type {
   AiImagePin,
   AiLessonStep,
   AiQuestionLesson,
+  TeacherAnnotationItem,
   VirtualTimelineSegment
 } from "@/types/ai-lesson";
 
@@ -59,6 +60,20 @@ const INK = "#1E293B";
 const DEFAULT_VIEWBOX = "0 0 360 280";
 const PAPER_SCROLL_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
+const ANNOTATION_HEX: Record<TeacherAnnotationItem["color"], string> = {
+  red: "#DC2626",
+  blue: "#1D4ED8",
+  slate: "#0F172A"
+};
+
+/** Nền giấy vở kẻ ngang học thuật (trắng #FFFFFF, dòng kẻ 1px #DBEAFE cách đều 32px + lề dọc trái). */
+const NOTEBOOK_PAPER_STYLE: React.CSSProperties = {
+  backgroundColor: "#FFFFFF",
+  backgroundImage:
+    "linear-gradient(to right, transparent 22px, rgba(252, 165, 165, 0.55) 22px, rgba(252, 165, 165, 0.55) 23px, transparent 23px), repeating-linear-gradient(to bottom, transparent 0px, transparent 31px, #DBEAFE 31px, #DBEAFE 32px)",
+  backgroundAttachment: "local"
+};
+
 const cn = (...parts: Array<string | false | null | undefined>) =>
   parts.filter(Boolean).join(" ");
 
@@ -84,6 +99,18 @@ function cleanSpeechForDisplay(raw?: string): string {
     .replace(/\s*\|\s*/g, ", ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+/**
+ * Chuẩn hóa tỷ lệ giữa độ dài MP3 thực tế do trình duyệt giải mã và `lesson.totalDurationMs`
+ * để tổng thời lượng các bước luôn khớp 100.00% độ dài file âm thanh thật (sai số 0ms).
+ */
+function getAudioScaleRatio(audioEl: HTMLAudioElement | null, segDurationMs: number): number {
+  if (!audioEl || !Number.isFinite(audioEl.duration) || audioEl.duration <= 0.5 || segDurationMs <= 0) {
+    return 1;
+  }
+  const ratio = (audioEl.duration * 1000) / segDurationMs;
+  return Number.isFinite(ratio) && ratio > 0.25 && ratio < 4 ? ratio : 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -164,10 +191,6 @@ function hasProseOutsideLatex(segment: string): boolean {
   return stripped.split(/\s+/).some((w) => isProseWord(w));
 }
 
-/**
- * Quét một đoạn text thuần (chưa có dấu `$`) nhưng có chứa lệnh LaTeX thô (VD: `y = \frac{2x-1}{x+1}`)
- * và bọc chính xác phần biểu thức toán học trong `$...$` mà không làm vỡ ngoặc `{...}`.
- */
 function wrapBareLatexSegment(segment: string): string {
   if (!LATEX_SIGNAL_RE.test(segment)) return segment;
 
@@ -275,11 +298,6 @@ function wrapBareLatexSegment(segment: string): string {
   return out;
 }
 
-/**
- * Chuẩn hóa `boardLatex` trước khi đưa vào KaTeX:
- * - Đổi `\[...\]` -> `$$...$$`, `\(...\)` -> `$...$`
- * - Tự động bọc `$...$` cho các dòng hoặc cụm có lệnh LaTeX thô chưa có dấu `$` bao quanh.
- */
 function ensureMathWrapped(rawText: string): string {
   if (!rawText) return "";
 
@@ -317,9 +335,6 @@ function ensureMathWrapped(rawText: string): string {
   return result;
 }
 
-/**
- * Tách các dòng trong `boardLatex` mà KHÔNG cắt đôi block `$$...$$` hay `\begin{...}...\end{...}`.
- */
 function splitBoardLatexLines(rawText: string): string[] {
   const prepared = ensureMathWrapped(rawText);
   const lines: string[] = [];
@@ -391,10 +406,6 @@ function renderRichTextBase(prepared: string, mediaMap?: Record<string, string>)
   return out;
 }
 
-/**
- * Tìm các vùng token nguyên tử (`$...$`, `$$...$$`, `\begin{...}`, `[img:...]`)
- * để đảm bảo highlight trên đề bài KHÔNG BAO GIỜ cắt ngang một công thức KaTeX.
- */
 function getAtomicTokenSpans(prepared: string): Array<{ start: number; end: number }> {
   const re = new RegExp(RICH_TOKEN_RE.source, "g");
   const spans: Array<{ start: number; end: number }> = [];
@@ -437,7 +448,6 @@ function renderRichText(
 
   const atomicSpans = getAtomicTokenSpans(prepared);
 
-  // Ưu tiên từ khóa active trước, sau đó cụm dài hơn để tránh cắt vụn cụm giả thiết
   const sortedTerms = [...highlights]
     .filter((h) => h.phrase && h.phrase.trim().length >= 2)
     .sort((a, b) => {
@@ -453,11 +463,9 @@ function renderRichText(
     const rawPhrase = term.phrase.trim();
     const candidatePatterns: RegExp[] = [];
 
-    // 1. Khớp trực tiếp cụm từ nguyên văn (linh hoạt khoảng trắng, không phân biệt hoa thường)
     const flexSpaces = escapeRegExp(rawPhrase).replace(/\\\s+|\s+/g, "\\s+");
     candidatePatterns.push(new RegExp(flexSpaces, "gi"));
 
-    // 2. Nếu cụm không chứa `$`, thử khớp dạng bọc inline math `$...$` (VD: "SA = 2a" -> "$SA = 2a$")
     if (!rawPhrase.includes("$")) {
       candidatePatterns.push(new RegExp(`\\$\\s*${flexSpaces}\\s*\\$`, "gi"));
     }
@@ -964,16 +972,10 @@ function getStepState(lesson: AiQuestionLesson, localMs: number) {
   }
   const step = lesson.steps[idx];
   const span = Math.max(1, step.endMs - step.startMs);
-  // Hoàn thành viết ở ~86% thời lượng bước để học sinh đọc trọn dòng trước khi qua bước sau
   const rawProgress = clamp((localMs - step.startMs) / span, 0, 1);
   return { idx, progress: clamp(rawProgress / 0.86, 0, 1) };
 }
 
-/**
- * Thu thập từ khóa highlight cho thanh Đề bài gốc:
- * - Từ khóa của bước hiện tại -> state: "active" (nền vàng nhạt + gạch chân đỏ).
- * - Từ khóa của các bước đã giảng qua -> state: "past" (gạch chân xanh mảnh).
- */
 function buildPromptHighlights(
   lesson: AiQuestionLesson | undefined,
   stepIdx: number
@@ -1069,7 +1071,6 @@ function StepBlock({
   const lines = useMemo(() => splitBoardLatexLines(step.boardLatex || ""), [step.boardLatex]);
   const windows = useMemo(() => computeLineWindows(lines), [lines]);
 
-  // Ở trạng thái mở màn 00:00 trước khi bấm Play, hiển thị trọn Bước 0 (không hiện ngòi bút)
   const effectiveProgress = !isCurrent
     ? 1
     : !isPlaying && progress <= 0.001
@@ -1093,7 +1094,7 @@ function StepBlock({
       transition={{ duration: 0.28, ease: "easeOut" }}
       className={cn(
         "rounded-lg border-l-[3px] pl-3 pr-3 py-2 transition-colors duration-300",
-        isCurrent ? "border-[#1D4ED8] bg-blue-50/40" : "border-slate-200 bg-white"
+        isCurrent ? "border-[#1D4ED8] bg-blue-50/55" : "border-slate-300/80 bg-white/60"
       )}
     >
       {step.boardTitle && (
@@ -1122,7 +1123,6 @@ function StepBlock({
           const showConclusionBorder = isLastLine && isConclusionBox && linePct >= 95;
           const showUnderlineBorder = isLastLine && isUnderline && linePct >= 95;
 
-          // Render 100% KaTeX HTML trước, sau đó lộ dần trái -> phải bằng clipPath; tháo clipPath khi >= 98%
           const revealStyle: React.CSSProperties | undefined =
             isCurrent && linePct < 98
               ? { clipPath: `inset(-6px ${100 - linePct}% -6px -4px)` }
@@ -1135,14 +1135,13 @@ function StepBlock({
                 className={cn(
                   "w-fit max-w-full transition-colors",
                   showConclusionBorder &&
-                    "mt-1 rounded-md border-[1.5px] border-[#DC2626] bg-red-50/20 px-2.5 py-1",
+                    "mt-1 rounded-md border-[1.5px] border-[#DC2626] bg-red-50/30 px-2.5 py-1",
                   showUnderlineBorder && "pb-0.5 border-b-2 border-[#DC2626]"
                 )}
               >
                 <MathTextRenderer text={line} mediaMap={mediaMap} />
               </div>
 
-              {/* Ngòi bút stylus nhỏ gọn 14px bám mép phải dòng đang viết, tự ẩn ngay khi >= 98% */}
               {isWritingLine && (
                 <span
                   aria-hidden
@@ -1164,8 +1163,275 @@ function StepBlock({
 }
 
 /* ------------------------------------------------------------------ */
-/* Vùng 3: Bảng hình vẽ nền trắng sạch + Ảnh đề gốc kèm imagePins      */
+/* Vùng 3: Bảng hình vẽ nền trắng + Vector giáo viên vẽ động trên ảnh  */
 /* ------------------------------------------------------------------ */
+
+function TeacherAnnotationsOverlay({
+  questionId,
+  annotations,
+  effectiveStep,
+  mediaMap
+}: {
+  questionId: string;
+  annotations: TeacherAnnotationItem[];
+  effectiveStep: number;
+  mediaMap?: Record<string, string>;
+}) {
+  const visible = annotations.filter((a) => a.stepIndex <= effectiveStep);
+  if (visible.length === 0) return null;
+
+  return (
+    <>
+      {/* Lớp SVG vector (viewBox 0..100, preserveAspectRatio="none") khớp tuyệt đối khung ảnh */}
+      <svg
+        viewBox="0 0 100 100"
+        preserveAspectRatio="none"
+        className="pointer-events-none absolute inset-0 w-full h-full z-10 overflow-visible"
+        aria-hidden
+      >
+        {visible.map((ann) => {
+          const stroke = ANNOTATION_HEX[ann.color] ?? ANNOTATION_HEX.red;
+          const isCurrent = ann.stepIndex === effectiveStep;
+          const strokeWidth = isCurrent ? 2.2 : 1.65;
+          const opacity = isCurrent ? 1 : 0.82;
+
+          if (ann.kind === "dashed_line") {
+            const x2 = ann.x2 ?? ann.x1;
+            const y2 = ann.y2 ?? ann.y1;
+            return (
+              <motion.line
+                key={`${questionId}-ann-${ann.id}`}
+                x1={ann.x1}
+                y1={ann.y1}
+                initial={{ x2: ann.x1, y2: ann.y1, opacity: 0.35 }}
+                animate={{ x2, y2, opacity }}
+                transition={{ duration: 0.5, ease: "easeOut" }}
+                stroke={stroke}
+                strokeWidth={strokeWidth}
+                strokeDasharray="6 4"
+                strokeLinecap="round"
+                vectorEffect="non-scaling-stroke"
+              />
+            );
+          }
+
+          if (ann.kind === "solid_line") {
+            const x2 = ann.x2 ?? ann.x1;
+            const y2 = ann.y2 ?? ann.y1;
+            return (
+              <motion.path
+                key={`${questionId}-ann-${ann.id}`}
+                d={`M ${ann.x1} ${ann.y1} L ${x2} ${y2}`}
+                initial={{ pathLength: 0, opacity: 0.4 }}
+                animate={{ pathLength: 1, opacity }}
+                transition={{ duration: 0.5, ease: "easeOut" }}
+                fill="none"
+                stroke={stroke}
+                strokeWidth={strokeWidth}
+                strokeLinecap="round"
+                vectorEffect="non-scaling-stroke"
+              />
+            );
+          }
+
+          if (ann.kind === "axes") {
+            const ox = clamp(ann.x1, 4, 96);
+            const oy = clamp(ann.y1, 4, 96);
+            return (
+              <g key={`${questionId}-ann-${ann.id}`}>
+                {/* Trục hoành Ox */}
+                <motion.path
+                  d={`M 4 ${oy} L 96 ${oy}`}
+                  initial={{ pathLength: 0, opacity: 0.4 }}
+                  animate={{ pathLength: 1, opacity }}
+                  transition={{ duration: 0.5, ease: "easeOut" }}
+                  fill="none"
+                  stroke={stroke}
+                  strokeWidth={isCurrent ? 1.9 : 1.5}
+                  strokeLinecap="round"
+                  vectorEffect="non-scaling-stroke"
+                />
+                <motion.path
+                  d={`M 93.2 ${oy - 1.8} L 96.2 ${oy} L 93.2 ${oy + 1.8}`}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity }}
+                  transition={{ duration: 0.25, delay: 0.3 }}
+                  fill="none"
+                  stroke={stroke}
+                  strokeWidth={1.6}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  vectorEffect="non-scaling-stroke"
+                />
+                {/* Trục tung Oy */}
+                <motion.path
+                  d={`M ${ox} 96 L ${ox} 4`}
+                  initial={{ pathLength: 0, opacity: 0.4 }}
+                  animate={{ pathLength: 1, opacity }}
+                  transition={{ duration: 0.5, ease: "easeOut" }}
+                  fill="none"
+                  stroke={stroke}
+                  strokeWidth={isCurrent ? 1.9 : 1.5}
+                  strokeLinecap="round"
+                  vectorEffect="non-scaling-stroke"
+                />
+                <motion.path
+                  d={`M ${ox - 1.8} 6.8 L ${ox} 3.8 L ${ox + 1.8} 6.8`}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity }}
+                  transition={{ duration: 0.25, delay: 0.3 }}
+                  fill="none"
+                  stroke={stroke}
+                  strokeWidth={1.6}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  vectorEffect="non-scaling-stroke"
+                />
+              </g>
+            );
+          }
+
+          return null;
+        })}
+      </svg>
+
+      {/* Lớp chấm điểm & nhãn badge HTML (không bị méo chữ khi ảnh chữ nhật co giãn) */}
+      <div className="pointer-events-none absolute inset-0 z-20 overflow-visible">
+        {visible.map((ann) => {
+          const isCurrent = ann.stepIndex === effectiveStep;
+          const badgeTone =
+            ann.color === "red"
+              ? "border-[#DC2626] text-[#DC2626]"
+              : ann.color === "blue"
+                ? "border-[#1D4ED8] text-[#1D4ED8]"
+                : "border-slate-700 text-slate-900";
+          const dotTone =
+            ann.color === "red"
+              ? "bg-[#DC2626] ring-red-500/20"
+              : ann.color === "blue"
+                ? "bg-[#1D4ED8] ring-blue-500/20"
+                : "bg-slate-900 ring-slate-500/20";
+
+          if (ann.kind === "axes") {
+            const ox = clamp(ann.x1, 4, 96);
+            const oy = clamp(ann.y1, 4, 96);
+            return (
+              <motion.div
+                key={`${questionId}-ann-lbl-${ann.id}`}
+                initial={{ opacity: 0 }}
+                animate={{ opacity: isCurrent ? 1 : 0.85 }}
+                transition={{ duration: 0.35, delay: 0.2 }}
+              >
+                <span
+                  className="absolute font-serif italic font-bold text-[12px] bg-white/85 px-0.5 rounded-xs leading-none"
+                  style={{
+                    left: "94%",
+                    top: `${clamp(oy + 4, 6, 94)}%`,
+                    color: ANNOTATION_HEX[ann.color]
+                  }}
+                >
+                  x
+                </span>
+                <span
+                  className="absolute font-serif italic font-bold text-[12px] bg-white/85 px-0.5 rounded-xs leading-none"
+                  style={{
+                    left: `${clamp(ox + 2.5, 4, 94)}%`,
+                    top: "4%",
+                    color: ANNOTATION_HEX[ann.color]
+                  }}
+                >
+                  y
+                </span>
+                <span
+                  className={cn(
+                    "absolute -translate-x-full translate-y-1 font-serif italic font-bold text-[11px] bg-white/90 px-1 rounded-xs leading-tight border",
+                    badgeTone
+                  )}
+                  style={{
+                    left: `${clamp(ox - 1.2, 10, 95)}%`,
+                    top: `${clamp(oy + 1, 5, 90)}%`
+                  }}
+                >
+                  {ann.label ? (
+                    <MathTextRenderer text={ann.label} mediaMap={mediaMap} />
+                  ) : (
+                    "O"
+                  )}
+                </span>
+              </motion.div>
+            );
+          }
+
+          if (ann.kind === "pin") {
+            const px = clamp(ann.x1, 2, 98);
+            const py = clamp(ann.y1, 2, 98);
+            const flipLeft = px > 66;
+            const flipUp = py > 76;
+            return (
+              <motion.div
+                key={`${questionId}-ann-lbl-${ann.id}`}
+                initial={{ opacity: 0, scale: 0.7 }}
+                animate={{ opacity: isCurrent ? 1 : 0.85, scale: 1 }}
+                transition={{ duration: 0.3, ease: "easeOut" }}
+                className="absolute"
+                style={{ left: `${px}%`, top: `${py}%` }}
+              >
+                <span
+                  className={cn(
+                    "block w-3 h-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-xs",
+                    dotTone,
+                    isCurrent && "ring-4"
+                  )}
+                />
+                {ann.label && (
+                  <div
+                    className={cn(
+                      "absolute whitespace-nowrap rounded-md border bg-white/95 px-1.5 py-0.5 text-[10.5px] font-semibold leading-tight shadow-2xs",
+                      badgeTone,
+                      flipLeft ? "right-2.5" : "left-2.5",
+                      flipUp ? "bottom-2" : "-top-2.5"
+                    )}
+                  >
+                    <MathTextRenderer text={ann.label} mediaMap={mediaMap} />
+                  </div>
+                )}
+              </motion.div>
+            );
+          }
+
+          // Nhãn cho đường thẳng nét đứt / nét liền: đặt gọn cạnh đầu cuối (x2, y2)
+          if (!ann.label) return null;
+          const anchorX = clamp(ann.x2 ?? ann.x1, 4, 96);
+          const anchorY = clamp(ann.y2 ?? ann.y1, 4, 96);
+          const flipLeft = anchorX > 64;
+          const flipUp = anchorY > 80;
+
+          return (
+            <motion.div
+              key={`${questionId}-ann-lbl-${ann.id}`}
+              initial={{ opacity: 0, y: 4 }}
+              animate={{ opacity: isCurrent ? 1 : 0.85, y: 0 }}
+              transition={{ duration: 0.3, delay: isCurrent ? 0.28 : 0 }}
+              className="absolute"
+              style={{ left: `${anchorX}%`, top: `${anchorY}%` }}
+            >
+              <div
+                className={cn(
+                  "absolute whitespace-nowrap rounded-md border bg-white/95 px-1.5 py-0.5 text-[10.5px] font-semibold leading-tight shadow-2xs",
+                  badgeTone,
+                  flipLeft ? "right-1.5" : "left-1.5",
+                  flipUp ? "bottom-1.5" : "-top-2.5"
+                )}
+              >
+                <MathTextRenderer text={ann.label} mediaMap={mediaMap} />
+              </div>
+            </motion.div>
+          );
+        })}
+      </div>
+    </>
+  );
+}
 
 function DiagramElementView({
   el,
@@ -1286,7 +1552,13 @@ function DiagramBoard({
   );
   const hasContent = hasBaseImage || hasSvgVector;
   const effectiveStep = Math.max(stepIdx, 0);
-  const activePins = Array.isArray(imagePins) ? imagePins : [];
+
+  const teacherAnnotations = Array.isArray(lesson.annotations) ? lesson.annotations : [];
+  const hasTeacherAnnotations = teacherAnnotations.length > 0;
+  const visibleAnnotationsCount = teacherAnnotations.filter(
+    (a) => a.stepIndex <= effectiveStep
+  ).length;
+  const activePins = !hasTeacherAnnotations && Array.isArray(imagePins) ? imagePins : [];
 
   return (
     <div className="relative h-full w-full bg-white flex flex-col p-3">
@@ -1294,7 +1566,12 @@ function DiagramBoard({
         <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
           Bảng hình vẽ
         </span>
-        {hasBaseImage && activePins.length > 0 && (
+        {hasBaseImage && visibleAnnotationsCount > 0 && (
+          <span className="text-[10px] font-semibold text-[#1D4ED8]">
+            {visibleAnnotationsCount} nét chú thích
+          </span>
+        )}
+        {hasBaseImage && !hasTeacherAnnotations && activePins.length > 0 && (
           <span className="text-[10px] font-medium text-[#1D4ED8]">
             {activePins.length} điểm chú thích
           </span>
@@ -1305,8 +1582,8 @@ function DiagramBoard({
         {!hasContent || !diagram ? (
           <span className="text-xs text-slate-400">Câu này không có hình vẽ</span>
         ) : hasBaseImage ? (
-          /* Khung ôm sát kích thước ảnh gốc để tọa độ phần trăm (xPercent, yPercent) khớp tuyệt đối */
-          <div className="relative inline-flex max-w-full max-h-full items-center justify-center">
+          /* Khung relative inline-block ôm khít ảnh gốc để lớp SVG 0..100% khớp tuyệt đối */
+          <div className="relative inline-block max-w-full max-h-full leading-none">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={diagram.baseImageUrl}
@@ -1314,45 +1591,54 @@ function DiagramBoard({
               className="block max-w-full max-h-[210px] lg:max-h-[245px] w-auto h-auto rounded-md border border-slate-200/70 bg-white select-none"
             />
 
-            {activePins.map((pin, idx) => {
-              const x = clamp(Number(pin.xPercent) || 50, 4, 96);
-              const y = clamp(Number(pin.yPercent) || 50, 4, 96);
-              const isRed = pin.color === "red";
-              const flipLeft = x > 66;
-              const flipUp = y > 76;
+            {hasTeacherAnnotations ? (
+              <TeacherAnnotationsOverlay
+                questionId={lesson.questionId}
+                annotations={teacherAnnotations}
+                effectiveStep={effectiveStep}
+                mediaMap={mediaMap}
+              />
+            ) : (
+              activePins.map((pin, idx) => {
+                const x = clamp(Number(pin.xPercent) || 50, 4, 96);
+                const y = clamp(Number(pin.yPercent) || 50, 4, 96);
+                const isRed = pin.color === "red";
+                const flipLeft = x > 66;
+                const flipUp = y > 76;
 
-              return (
-                <motion.div
-                  key={`${lesson.questionId}-pin-${stepIdx}-${idx}`}
-                  initial={{ opacity: 0, scale: 0.72 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ duration: 0.28, ease: "easeOut" }}
-                  className="pointer-events-none absolute z-10"
-                  style={{ left: `${x}%`, top: `${y}%` }}
-                >
-                  <span
-                    className={cn(
-                      "block w-3 h-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-sm",
-                      isRed
-                        ? "bg-[#DC2626] ring-4 ring-red-500/20"
-                        : "bg-[#1D4ED8] ring-4 ring-blue-500/20"
-                    )}
-                  />
-                  <div
-                    className={cn(
-                      "absolute whitespace-nowrap rounded-md border bg-white/95 px-2 py-0.5 text-[11px] font-semibold shadow-sm",
-                      isRed
-                        ? "border-[#DC2626] text-[#DC2626]"
-                        : "border-[#1D4ED8] text-[#1D4ED8]",
-                      flipLeft ? "right-2.5" : "left-2.5",
-                      flipUp ? "bottom-2" : "-top-2.5"
-                    )}
+                return (
+                  <motion.div
+                    key={`${lesson.questionId}-pin-${stepIdx}-${idx}`}
+                    initial={{ opacity: 0, scale: 0.72 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    transition={{ duration: 0.28, ease: "easeOut" }}
+                    className="pointer-events-none absolute z-10"
+                    style={{ left: `${x}%`, top: `${y}%` }}
                   >
-                    <MathTextRenderer text={pin.label} mediaMap={mediaMap} />
-                  </div>
-                </motion.div>
-              );
-            })}
+                    <span
+                      className={cn(
+                        "block w-3 h-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-sm",
+                        isRed
+                          ? "bg-[#DC2626] ring-4 ring-red-500/20"
+                          : "bg-[#1D4ED8] ring-4 ring-blue-500/20"
+                      )}
+                    />
+                    <div
+                      className={cn(
+                        "absolute whitespace-nowrap rounded-md border bg-white/95 px-2 py-0.5 text-[11px] font-semibold shadow-sm",
+                        isRed
+                          ? "border-[#DC2626] text-[#DC2626]"
+                          : "border-[#1D4ED8] text-[#1D4ED8]",
+                        flipLeft ? "right-2.5" : "left-2.5",
+                        flipUp ? "bottom-2" : "-top-2.5"
+                      )}
+                    >
+                      <MathTextRenderer text={pin.label} mediaMap={mediaMap} />
+                    </div>
+                  </motion.div>
+                );
+              })
+            )}
           </div>
         ) : (
           <div
@@ -1492,7 +1778,7 @@ export default function HomeworkVideoPlayer({
   const audioRef = useRef<HTMLAudioElement>(null);
   const preloadAudioRef = useRef<HTMLAudioElement>(null);
   const activeAudioSrcRef = useRef<string>("");
-  const pendingAudioSeekSecRef = useRef<number | null>(null);
+  const pendingAudioSeekRef = useRef<{ localMs: number; segDurationMs: number } | null>(null);
   const failedAudioUrlsRef = useRef<Set<string>>(new Set());
   const preloadedUrlRef = useRef<string>("");
   const stepsScrollRef = useRef<HTMLDivElement>(null);
@@ -1539,7 +1825,7 @@ export default function HomeworkVideoPlayer({
   );
   const answerRevealed = Boolean(lesson && stepIdx >= lesson.steps.length - 1 && stepIdx >= 0);
 
-  /* ---- Seek đồng bộ tuyệt đối với <audio> ---- */
+  /* ---- Seek đồng bộ sai số 0ms theo scaleRatio thực tế của file MP3 ---- */
   const seekToGlobalMs = useCallback(
     (ms: number) => {
       const tl = timelineRef.current;
@@ -1554,18 +1840,28 @@ export default function HomeworkVideoPlayer({
       if (!a) return;
 
       if (targetSeg && isAudioUsable(targetAudioUrl) && targetAudioUrl) {
-        const targetLocalSec = Math.max(0, (clamped - targetSeg.globalStartMs) / 1000);
+        const targetLocalMs = Math.max(0, clamped - targetSeg.globalStartMs);
         try {
           if (activeAudioSrcRef.current !== targetAudioUrl) {
             activeAudioSrcRef.current = targetAudioUrl;
-            pendingAudioSeekSecRef.current = targetLocalSec;
+            pendingAudioSeekRef.current = {
+              localMs: targetLocalMs,
+              segDurationMs: targetSeg.durationMs
+            };
             a.src = targetAudioUrl;
             a.load();
           } else if (a.readyState >= 1) {
-            pendingAudioSeekSecRef.current = null;
-            a.currentTime = targetLocalSec;
+            pendingAudioSeekRef.current = null;
+            const scaleRatio = getAudioScaleRatio(a, targetSeg.durationMs);
+            const targetSec = (targetLocalMs * scaleRatio) / 1000;
+            a.currentTime = Number.isFinite(a.duration)
+              ? Math.min(targetSec, Math.max(0, a.duration - 0.04))
+              : targetSec;
           } else {
-            pendingAudioSeekSecRef.current = targetLocalSec;
+            pendingAudioSeekRef.current = {
+              localMs: targetLocalMs,
+              segDurationMs: targetSeg.durationMs
+            };
           }
           a.playbackRate = rateRef.current;
           a.muted = !voiceOnRef.current;
@@ -1577,7 +1873,7 @@ export default function HomeworkVideoPlayer({
         } catch {}
       } else {
         activeAudioSrcRef.current = "";
-        pendingAudioSeekSecRef.current = null;
+        pendingAudioSeekRef.current = null;
         a.pause();
       }
     },
@@ -1635,16 +1931,18 @@ export default function HomeworkVideoPlayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [timeline, initialQuestionNumber, jumpSignal]);
 
-  /* ---- Xử lý sự kiện từ phần tử <audio> (100% khóa nhịp theo audioRef) ---- */
+  /* ---- Xử lý sự kiện từ <audio> (Audio-Driven Sync sai số 0ms qua scaleRatio) ---- */
   const handleAudioLoadedMetadata = useCallback(() => {
     const a = audioRef.current;
     if (!a) return;
-    if (pendingAudioSeekSecRef.current !== null) {
-      const sec = pendingAudioSeekSecRef.current;
-      pendingAudioSeekSecRef.current = null;
+    if (pendingAudioSeekRef.current !== null) {
+      const pending = pendingAudioSeekRef.current;
+      pendingAudioSeekRef.current = null;
+      const scaleRatio = getAudioScaleRatio(a, pending.segDurationMs);
+      const sec = (pending.localMs * scaleRatio) / 1000;
       try {
         a.currentTime = Number.isFinite(a.duration)
-          ? Math.min(sec, Math.max(0, a.duration - 0.05))
+          ? Math.min(sec, Math.max(0, a.duration - 0.04))
           : sec;
       } catch {}
     }
@@ -1667,8 +1965,9 @@ export default function HomeworkVideoPlayer({
     const segUrl = curSeg?.questionLesson?.audioUrl;
     if (!curSeg || !segUrl || activeAudioSrcRef.current !== segUrl) return;
 
-    const audioLocalMs = a.currentTime * 1000;
-    const cappedLocalMs = Math.min(audioLocalMs, Math.max(0, curSeg.durationMs - 10));
+    const scaleRatio = getAudioScaleRatio(a, curSeg.durationMs);
+    const normalizedLocalMs = (a.currentTime * 1000) / scaleRatio;
+    const cappedLocalMs = Math.min(normalizedLocalMs, Math.max(0, curSeg.durationMs - 10));
     const syncedGlobal = curSeg.globalStartMs + cappedLocalMs;
 
     globalRef.current = syncedGlobal;
@@ -1704,7 +2003,7 @@ export default function HomeworkVideoPlayer({
     }
   }, []);
 
-  /* ---- Playback Engine 60fps: Khóa 100% theo audioRef.current.currentTime khi có MP3 ---- */
+  /* ---- Playback Engine 60fps: Khóa 100% theo audioRef.current.currentTime / scaleRatio ---- */
   useEffect(() => {
     if (!playing) return;
     let raf = 0;
@@ -1734,8 +2033,9 @@ export default function HomeworkVideoPlayer({
           !a.ended &&
           a.readyState >= 2
         ) {
-          const audioLocalMs = a.currentTime * 1000;
-          const cappedLocalMs = Math.min(audioLocalMs, Math.max(0, curSeg.durationMs - 10));
+          const scaleRatio = getAudioScaleRatio(a, curSeg.durationMs);
+          const normalizedLocalMs = (a.currentTime * 1000) / scaleRatio;
+          const cappedLocalMs = Math.min(normalizedLocalMs, Math.max(0, curSeg.durationMs - 10));
           const syncedGlobal = curSeg.globalStartMs + cappedLocalMs;
           if (Math.abs(syncedGlobal - globalRef.current) >= 8) {
             globalRef.current = syncedGlobal;
@@ -1746,7 +2046,6 @@ export default function HomeworkVideoPlayer({
         return;
       }
 
-      // Bộ đếm ảo CHỈ chạy cho bộ demo chưa có MP3 hoặc khi audio lỗi mạng
       let next = cur + dt * rateRef.current;
       if (next >= totalRef.current) {
         next = totalRef.current;
@@ -1773,23 +2072,28 @@ export default function HomeworkVideoPlayer({
 
     if (!isAudioUsable(audioUrl) || !audioUrl) {
       activeAudioSrcRef.current = "";
-      pendingAudioSeekSecRef.current = null;
+      pendingAudioSeekRef.current = null;
       a.pause();
       return;
     }
 
     const curSeg = timelineRef.current[findSegmentIndex(timelineRef.current, globalRef.current)];
-    const targetSec = Math.max(0, (globalRef.current - (curSeg?.globalStartMs ?? 0)) / 1000);
+    const targetLocalMs = Math.max(0, globalRef.current - (curSeg?.globalStartMs ?? 0));
+    const segDurMs = curSeg?.durationMs ?? 3000;
 
     if (activeAudioSrcRef.current !== audioUrl) {
       activeAudioSrcRef.current = audioUrl;
-      pendingAudioSeekSecRef.current = targetSec;
+      pendingAudioSeekRef.current = { localMs: targetLocalMs, segDurationMs: segDurMs };
       a.src = audioUrl;
       a.load();
-    } else if (a.readyState >= 1 && Math.abs(a.currentTime - targetSec) > 0.45) {
-      try {
-        a.currentTime = targetSec;
-      } catch {}
+    } else if (a.readyState >= 1) {
+      const scaleRatio = getAudioScaleRatio(a, segDurMs);
+      const targetSec = (targetLocalMs * scaleRatio) / 1000;
+      if (Math.abs(a.currentTime - targetSec) > 0.45) {
+        try {
+          a.currentTime = targetSec;
+        } catch {}
+      }
     }
 
     a.playbackRate = rateRef.current;
@@ -1953,7 +2257,7 @@ export default function HomeworkVideoPlayer({
 
     return (
       <div className="flex-1 min-h-0 flex flex-col bg-white">
-        {/* VÙNG 1: ĐỀ BÀI GHIM PHÍA TRÊN (Tự động bôi vàng + gạch chân giả thiết theo từng bước) */}
+        {/* VÙNG 1: ĐỀ BÀI GHIM PHÍA TRÊN (Bôi vàng + gạch chân đỏ từ khóa giả thiết theo bước) */}
         <div className="shrink-0 bg-white border-b border-slate-200/90 px-4 py-2.5">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
@@ -2011,11 +2315,12 @@ export default function HomeworkVideoPlayer({
           )}
         </div>
 
-        {/* VÙNG 2 (TRÁI 60%: LỜI GIẢI VIẾT TỪNG DÒNG + NGÒI BÚT TỰ ẨN) + VÙNG 3 (PHẢI 40%: ẢNH GỐC + GHIM CHÚ THÍCH) */}
+        {/* VÙNG 2 (TRÁI 60%: NỀN VỞ KẺ NGANG + NGÒI BÚT TỰ ẨN) + VÙNG 3 (PHẢI 40%: ẢNH GỐC + VECTOR CHÚ THÍCH) */}
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-5 lg:grid-rows-1">
           <div
             ref={stepsScrollRef}
-            className="lg:col-span-3 min-h-[190px] max-h-[300px] lg:max-h-none overflow-auto bg-white px-3 py-3 space-y-2.5"
+            style={NOTEBOOK_PAPER_STYLE}
+            className="lg:col-span-3 min-h-[190px] max-h-[300px] lg:max-h-none overflow-auto pl-8 pr-3.5 py-3 space-y-2.5"
           >
             {stepIdx < 0 ? (
               <p className="text-xs text-slate-400 px-1">Bấm Play để bắt đầu bài giảng.</p>
