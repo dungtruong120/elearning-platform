@@ -1,61 +1,54 @@
 /**
- * Kiểu dữ liệu cho Bảng Giảng AI Tương Tác (Virtual Timeline).
- * Toàn bộ bài giảng là JSON + KaTeX + SVG, chạy hoàn toàn trên trình duyệt.
- *
- * Quy trình giảng sư phạm chuẩn của một câu:
- *   Bước 0  Phân tích đề: bút khoanh / gạch chân từ khóa ngay trên đề gốc (penAction.target = "prompt").
- *   Bước 1+ Lập luận "tại sao" rồi tính toán, không nhảy bước.
- *   Bước cuối  Chốt đáp án.
+ * Kiểu dữ liệu chuẩn cho hệ thống Bảng Giảng AI Tương Tác (Tâm Chí Tài EduNexus).
+ * Kịch bản JSON nhẹ (~8 KB/câu) lưu trong cột `data` (JSONB), audio MP3 48kbps
+ * lưu trên Supabase Storage bucket `exam-media`.
  */
 
-/** Thao tác của cây bút stylus khi nhấn mạnh một ý. */
+/** Thao tác của cây bút stylus khi nhấn mạnh từ khóa đề bài hoặc kết quả trên bảng. */
 export interface AiPenAction {
-  type: "none" | "underline" | "circle" | "box" | "arrow_next";
+  type: "none" | "underline" | "circle" | "box";
   /**
-   * Nơi bút viết nhấn mạnh:
-   * - "board" (mặc định): quanh dòng kết quả cuối của bước trên bảng lời giải.
-   * - "prompt": khoanh / gạch chân cụm từ khóa ngay trên đề bài gốc (dạ quang vàng).
+   * Vị trí bút nhấn mạnh:
+   * - "prompt": khoanh / gạch chân cụm từ khóa ngay trên đề bài gốc (Bước 0).
+   * - "board" (mặc định): gạch chân / đóng khung dòng kết quả trên bảng lời giải.
    */
   target?: "board" | "prompt";
-  /**
-   * Cụm từ cần nhấn mạnh. Với target = "prompt" đây là đoạn chữ thường (không nằm trong $...$)
-   * có mặt nguyên văn trong `promptHtml`.
-   */
+  /** Cụm từ hoặc biểu thức cần gạch chân / khoanh tròn / đóng khung nhấn mạnh. */
   highlightText?: string;
   /** Màu nét bút nhấn, mặc định "#DC2626". */
   color?: string;
 }
 
-/** Một nét vẽ SVG trên bảng hình vẽ (phong cách đồ thị sách giáo khoa: nét mảnh). */
+/** Một phần tử nét vẽ SVG chuẩn sách giáo khoa (nét mảnh #1E293B, strokeWidth 1.5). */
 export interface AiDiagramElement {
   id: string;
   kind: "path" | "line" | "circle" | "point" | "label";
-  /** path */
+  /** Đường cong / đa giác cho kind="path". */
   d?: string;
-  /** line */
+  /** Đoạn thẳng cho kind="line". */
   x1?: number;
   y1?: number;
   x2?: number;
   y2?: number;
-  /** circle / point */
+  /** Đường tròn / chấm điểm cho kind="circle" | "point". */
   cx?: number;
   cy?: number;
   r?: number;
-  /** label */
+  /** Nhãn tọa độ / đỉnh cho kind="label". */
   x?: number;
   y?: number;
   text?: string;
-  /** Mặc định "#1E293B" (nét đứt: "#64748B"). */
+  /** Mặc định "#1E293B" (đường gióng nét đứt: "#64748B"). */
   stroke?: string;
-  /** Mặc định 1.5 (nét đứt: 1.1). */
+  /** Mặc định 1.5 (đường gióng nét đứt: 1.1). */
   strokeWidth?: number;
   dashed?: boolean;
-  /** Mẫu nét đứt, mặc định "3 3" (cạnh khuất hình học nên dùng "4 3"). */
+  /** Mẫu nét đứt, mặc định "3 3" (cạnh khuất hình học không gian: "4 3"). */
   dashArray?: string;
   fill?: string;
-  /** Chỉ hiện khi được tô sáng (dùng cho mảng tô nền như mặt đáy). */
+  /** Chỉ hiển thị khi id nằm trong highlightDiagramIds (VD: mảng tô nền mặt đáy). */
   onlyWhenHighlighted?: boolean;
-  /** Bước bắt đầu được vẽ ra. 0 hoặc undefined = có sẵn từ đầu. */
+  /** Bước bắt đầu vẽ nét này; 0 hoặc undefined = hiện sẵn từ đầu. */
   drawAtStep?: number;
 }
 
@@ -63,7 +56,7 @@ export interface AiQuestionDiagram {
   type: "svg_vector" | "image_overlay" | "none";
   /** Mặc định "0 0 360 280". */
   viewBox?: string;
-  /** Ảnh gốc từ đề thi (nếu có). */
+  /** Ảnh gốc trích từ file đề Word (khi type = "image_overlay"). */
   baseImageUrl?: string;
   elements: AiDiagramElement[];
 }
@@ -74,52 +67,43 @@ export interface AiLessonStep {
   startMs: number;
   /** Mốc kết thúc trong nội bộ câu hỏi (ms). */
   endMs: number;
-  /** Lời giảng sư phạm của AI (giải thích vì sao, không chỉ nêu kết quả). */
+  /** Lời giảng sư phạm tiếng Việt tự nhiên (không chứa LaTeX thô) cho Edge-TTS. */
   speech: string;
-  /** Nhãn bước ngắn gọn, VD: "Bước 1: Tính đạo hàm". */
+  /** Nhãn bước ngắn gọn, VD: "Bước 0: Phân tích đề bài". */
   boardTitle?: string;
-  /** Nội dung lời giải viết lên bảng ($...$, $$...$$; mỗi dòng cách nhau bằng "\n"). */
+  /** Nội dung lời giải & công thức KaTeX viết lên bảng ($...$, $$...$$). */
   boardLatex: string;
-  /** Các nét vẽ cần tô sáng khi đang giảng bước này. */
+  /** Danh sách id các nét vẽ ở cột hình vẽ cần tô sáng đồng bộ. */
   highlightDiagramIds?: string[];
   penAction?: AiPenAction;
 }
-
-/** Nguồn của lời giải đang dùng cho câu hỏi. */
-export type AiSolutionSource = "teacher" | "source" | "ai";
 
 export interface AiQuestionLesson {
   questionId: string;
   questionNumber: number;
   /** VD: "Câu 1". */
   questionLabel: string;
-  /** VD: "Cực trị hàm số". */
+  /** VD: "Cực trị hàm số", "Thể tích khối chóp". */
   topicTag?: string;
-  /** Đề bài gốc (LaTeX). */
+  /** Đề bài gốc (LaTeX / văn bản). */
   promptHtml: string;
   options?: { key: string; textHtml: string }[];
   correctAnswer?: string;
-  /** Link .mp3 thật. Nếu trống: dùng bộ đếm thời gian ảo + giọng đọc trình duyệt tùy chọn. */
+  /** Lời giải & mẹo giải nhanh của giáo viên làm nguồn chuẩn để AI bám sát. */
+  teacherSolution?: string;
+  /** Link file MP3 thật trên Supabase Storage (Edge-TTS). Rỗng khi dùng fallback. */
   audioUrl?: string;
+  /** Tên giọng đọc Edge-TTS, mặc định "vi-VN-NamMinhNeural". */
+  voiceName?: string;
   totalDurationMs: number;
   diagram?: AiQuestionDiagram;
-  /** Các bước giảng do AI soạn. Có thể để trống nếu đã có lời giải của giáo viên / đề gốc. */
   steps: AiLessonStep[];
-
-  /**
-   * Lời giải / mẹo giải do giáo viên nhập ở Admin. Mỗi dòng là một bước viết tay.
-   * Nếu có, trình phát dùng đúng các dòng này (không đổi sang cách giải khác của AI).
-   */
-  teacherCustomNotes?: string;
-  /** Lời giải gốc lấy từ đề Word (HTML/LaTeX). Dùng khi không có teacherCustomNotes. */
-  sourceSolutionHtml?: string;
-  /** Ép nguồn lời giải. Mặc định: teacher, rồi source, rồi ai. */
-  solutionSource?: AiSolutionSource;
+  updatedAt?: string;
 }
 
 export interface VirtualTimelineSegment {
   id: string;
-  kind: "intro" | "question" | "transition" | "outro";
+  kind: "intro" | "question" | "outro";
   globalStartMs: number;
   globalEndMs: number;
   durationMs: number;
