@@ -1358,7 +1358,7 @@ function TeacherAnnotationsOverlay({
             const oy = clamp(ann.y1, 4, 96);
             return (
               <g key={`${questionId}-ann-${ann.id}`}>
-                <<motion.path
+                <motion.path
                   d={`M 4 ${oy} L 96 ${oy}`}
                   pathLength={1}
                   strokeDasharray={1}
