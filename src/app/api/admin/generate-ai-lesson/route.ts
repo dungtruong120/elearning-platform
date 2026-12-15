@@ -18,11 +18,11 @@ type AiLessonStepWithNote = AiLessonStep & {
 };
 
 /* ------------------------------------------------------------------ */
-/* Cấu hình Edge-TTS (Node 20+ native WebSocket, SSML nhấn nhá)        */
+/* Cấu hình Edge-TTS (Node 20+ native WebSocket, giọng tự nhiên +20%)  */
 /* ------------------------------------------------------------------ */
 
 const DEFAULT_VOICE = "vi-VN-NamMinhNeural";
-const DEFAULT_SPEECH_RATE = "+16%";
+const DEFAULT_SPEECH_RATE = "+20%";
 const OUTPUT_FORMAT = "audio-24khz-48kbitrate-mono-mp3";
 const TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
 const EDGE_CHROMIUM_FULL_VERSION = "130.0.2849.68";
@@ -31,6 +31,7 @@ const WINDOWS_EPOCH_OFFSET_SEC = 11644473600;
 const STEP_SAFETY_BUFFER_MS = 450;
 const BYTES_PER_SEC_48KBPS = 6000;
 const SILENT_FRAME_DURATION_MS = 24;
+const PAUSE_TOKEN = "\uE000";
 
 /**
  * 1 khung câm hợp lệ MPEG-2 Layer III, 24kHz, 48kbps, Mono:
@@ -71,96 +72,157 @@ function escapeXml(text: string): string {
 }
 
 /**
- * Làm sạch ký hiệu LaTeX thô nhưng GIỮ NGUYÊN thẻ nhấn `[[...]]` và dấu ngắt `|`
- * để `buildExpressiveSsml` biên dịch thành `<prosody>` và `<break>`.
+ * Phiên âm biểu thức toán đơn giản nằm bên trong tử/mẫu của `\frac{a}{b}`.
  */
-function sanitizeSpeechPreservingMarkup(raw: string): string {
-  return String(raw || "")
-    .replace(/\$\$/g, " ")
-    .replace(/\$/g, " ")
-    .replace(/\\dfrac|\\frac/g, " phân số ")
-    .replace(/\\sqrt/g, " căn bậc hai của ")
-    .replace(/\\perp/g, " vuông góc với ")
-    .replace(/\\Leftrightarrow|\\iff/g, " tương đương ")
-    .replace(/\\Rightarrow|\\implies/g, " suy ra ")
-    .replace(/\\cdot|\\times/g, " nhân ")
-    .replace(/\\infty/g, " vô cùng ")
-    .replace(/\\[a-zA-Z]+/g, " ")
-    .replace(/[{}^_\\]/g, " ")
+function speakFractionPart(expr: string): string {
+  let part = String(expr || "").trim();
+  part = part.replace(/^\s*[-−]\s*/, "âm ");
+  part = part
+    .replace(/(\d+)\s*x(?![a-zA-Z\p{L}])/giu, "$1 ích")
+    .replace(/(?<![a-zA-Z\p{L}])x(?![a-zA-Z\p{L}])/giu, "ích")
+    .replace(/(\d+)\s*y(?![a-zA-Z\p{L}])/giu, "$1 i")
+    .replace(/(?<![a-zA-Z\p{L}])y(?![a-zA-Z\p{L}])/giu, "i")
+    .replace(/\^\{?2\}?/g, " bình phương ")
+    .replace(/\^\{?3\}?/g, " mũ ba ")
+    .replace(/\+/g, " cộng ")
+    .replace(/[-−]/g, " trừ ")
+    .replace(/\\cdot|\\times|×/g, " nhân ")
     .replace(/\s+/g, " ")
     .trim();
+  return part;
 }
 
-function stripExpressiveMarkup(raw: string): string {
-  return sanitizeSpeechPreservingMarkup(raw)
-    .replace(/\[\[([\s\S]*?)\]\]/g, "$1")
+/**
+ * Chuẩn hóa lời thoại tiếng Việt trước khi gửi sang Edge-TTS:
+ * - Xóa sạch ngoặc vuông `[[` `]]` và đổi `|` thành dấu phẩy ngắt nhịp.
+ * - Phiên âm chuẩn các cụm biến/ký hiệu toán (`y =`, `y(`, `x =`, `x \to`, `\pm\infty`, `\frac{a}{b}`...).
+ * - Triệt tiêu hoàn toàn lỗi đọc lặp liền kề (VD: "y y bằng", "i i bằng", "x x bằng").
+ */
+function normalizeVietnameseMathSpeech(text: string): string {
+  let s = String(text || "");
+  if (!s.trim()) return "";
+
+  // 1. Xóa sạch ngoặc vuông nhấn cũ `[[` `]]`, dấu `|` và ký hiệu bọc LaTeX `$`
+  s = s
+    .replace(/\[\[/g, "")
+    .replace(/\]\]/g, "")
     .replace(/\s*\|\s*/g, ", ")
+    .replace(/\$\$/g, " ")
+    .replace(/\$/g, " ");
+
+  // 2. Gộp trước các từ/chữ cái lặp liền kề (VD: "y y = 2" -> "y = 2")
+  const dupWordRe = /(^|[\s,.;:!?()'"-])(\p{L}+)\s+\2(?=$|[\s,.;:!?()'"-])/giu;
+  s = s.replace(dupWordRe, "$1$2");
+  s = s.replace(dupWordRe, "$1$2");
+
+  // 3. Chuyển phân số `\dfrac{a}{b}` / `\frac{a}{b}` -> `a phần b` (hỗ trợ lồng nhau)
+  for (let pass = 0; pass < 4; pass++) {
+    const next = s.replace(/\\d?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, (_, num, den) => {
+      return ` ${speakFractionPart(num)} phần ${speakFractionPart(den)} `;
+    });
+    if (next === s) break;
+    s = next;
+  }
+
+  // 4. Vô cực & giới hạn
+  s = s
+    .replace(/\\pm\s*\\infty|±\s*∞/g, " cộng trừ vô cùng ")
+    .replace(/\\mp\s*\\infty/g, " trừ cộng vô cùng ")
+    .replace(/\+\s*\\infty|\+\s*∞/g, " dương vô cùng ")
+    .replace(/[-−]\s*\\infty|[-−]\s*∞/g, " âm vô cùng ")
+    .replace(/\\infty|∞/g, " vô cùng ");
+
+  // 5. Phiên âm biến toán học đứng cạnh dấu bằng, ngoặc hàm hoặc mũi tên tiến tới
+  s = s
+    .replace(/(?<![a-zA-Z\p{L}])x\s*(?:\\to|\\rightarrow|->|→)/giu, " ích tiến tới ")
+    .replace(/(?<![a-zA-Z\p{L}])y\s*(?:\\to|\\rightarrow|->|→)/giu, " i tiến tới ")
+    .replace(/(?<![a-zA-Z\p{L}])y\s*'\s*=/giu, " i phẩy bằng ")
+    .replace(/(?<![a-zA-Z\p{L}])y\s*'\s*\(([^()]+)\)/giu, " i phẩy tại $1 ")
+    .replace(/(?<![a-zA-Z\p{L}])y\s*'\s*\(/giu, " i phẩy tại ")
+    .replace(/(?<![a-zA-Z\p{L}])y\s*=/giu, " i bằng ")
+    .replace(/(?<![a-zA-Z\p{L}])y\s*\(([^()]+)\)/giu, " i tại $1 ")
+    .replace(/(?<![a-zA-Z\p{L}])y\s*\(/giu, " i tại ")
+    .replace(/(?<![a-zA-Z\p{L}])x\s*=/giu, " ích bằng ")
+    .replace(/(?<![a-zA-Z\p{L}])x\s*\(([^()]+)\)/giu, " ích tại $1 ")
+    .replace(/(?<![a-zA-Z\p{L}])f\s*'\s*\(\s*x\s*\)/giu, " ép phẩy ích ")
+    .replace(/(?<![a-zA-Z\p{L}])f\s*\(\s*x\s*\)/giu, " ép ích ")
+    .replace(/(\d+)\s*x(?![a-zA-Z\p{L}])/giu, "$1 ích");
+
+  // 6. Các lệnh & toán tử LaTeX còn lại
+  s = s
+    .replace(/\\sqrt\s*\{([^{}]+)\}/g, " căn bậc hai của $1 ")
+    .replace(/\\sqrt/g, " căn bậc hai của ")
+    .replace(/\\lim/g, " giới hạn ")
+    .replace(/\\perp/g, " vuông góc với ")
+    .replace(/\\parallel/g, " song song với ")
+    .replace(/\\Leftrightarrow|\\iff/g, " tương đương ")
+    .replace(/\\Rightarrow|\\implies/g, " suy ra ")
+    .replace(/\\to|\\rightarrow|→/g, " tiến tới ")
+    .replace(/\\le|\\leq|≤/g, " nhỏ hơn hoặc bằng ")
+    .replace(/\\ge|\\geq|≥/g, " lớn hơn hoặc bằng ")
+    .replace(/\\neq|≠/g, " khác ")
+    .replace(/\\approx|≈/g, " xấp xỉ ")
+    .replace(/\\pm|±/g, " cộng trừ ")
+    .replace(/\\cdot|\\times|×/g, " nhân ")
+    .replace(/\\text\s*\{([^{}]*)\}/g, " $1 ")
+    .replace(/\\d?frac/g, " phân số ")
+    .replace(/\\[a-zA-Z]+/g, " ")
+    .replace(/[{}^_\\]/g, " ")
+    .replace(/(?<=\s)=(?=\s)/g, " bằng ")
+    .replace(/(?<=(?:bằng|tại|tiến tới))\s*[-−]\s*(\d+)/giu, " âm $1");
+
+  // 7. Gộp lại các từ lặp liền kề & lặp đồng âm sau khi phiên âm (VD: "y i", "i i", "ích x")
+  s = s.replace(/\s+/g, " ").trim();
+  s = s.replace(dupWordRe, "$1$2");
+  s = s.replace(dupWordRe, "$1$2");
+  s = s.replace(/(^|[\s,.;:!?()'"-])(?:y\s+i|i\s+y)(?=$|[\s,.;:!?()'"-])/giu, "$1i");
+  s = s.replace(/(^|[\s,.;:!?()'"-])(?:x\s+ích|ích\s+x)(?=$|[\s,.;:!?()'"-])/giu, "$1ích");
+  s = s.replace(dupWordRe, "$1$2");
+
+  // 8. Làm gọn khoảng trắng trước dấu câu
+  return s
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .replace(/,\s*,+/g, ", ")
     .replace(/\s+/g, " ")
     .trim();
 }
 
 function estimateSpeechDurationMs(speech: string): number {
-  const plain = stripExpressiveMarkup(speech);
+  const plain = normalizeVietnameseMathSpeech(speech);
   const words = plain.split(/\s+/).filter(Boolean).length;
-  // Tốc độ đọc +16% (~330ms/từ) + đệm an toàn 450ms
-  return Math.max(2500, words * 330 + STEP_SAFETY_BUFFER_MS);
+  // Tốc độ đọc +20% (~310ms/từ) + đệm an toàn 450ms
+  return Math.max(2500, words * 310 + STEP_SAFETY_BUFFER_MS);
 }
 
 /**
- * Biên dịch lời thoại có thẻ nhấn `[[từ khóa]]` và dấu dừng `|` thành SSML biểu cảm:
- * - Tốc độ giảng mặc định: rate="+16%"
- * - `[[từ khóa]]` -> `<prosody pitch="+6%" rate="-4%" volume="+12%">từ khóa</prosody><break time="140ms"/>`
- * - `|` và dấu `.` `:` `!` `?` -> `<break time="320ms"/>`
- * - Dấu `,` -> `<break time="220ms"/>`
+ * Tạo SSML tự nhiên cho giọng Nam Minh (`vi-VN-NamMinhNeural`):
+ * - TUYỆT ĐỐI KHÔNG dùng `pitch` hay `volume` (tránh méo âm sắc Neural Voice).
+ * - Chỉ dùng `<prosody rate="+20%">` để giọng giảng nhanh gọn, dứt khoát.
+ * - Chèn `<break time="240ms"/>` tại dấu câu để có nhịp thở tự nhiên.
  */
-function buildExpressiveSsml(rawSpeech: string, voiceName: string = DEFAULT_VOICE): string {
-  const cleaned = sanitizeSpeechPreservingMarkup(rawSpeech);
-  const formatPlainSegment = (segment: string): string => {
-    let escaped = escapeXml(segment);
-    escaped = escaped.replace(/\s*\|\s*/g, '<break time="320ms"/> ');
-    escaped = escaped.replace(/([.:!?])(\s+|$)/g, '$1<break time="320ms"/> ');
-    escaped = escaped.replace(/(,)(\s+)/g, '$1<break time="220ms"/> ');
-    return escaped;
-  };
-
-  const re = /\[\[([\s\S]+?)\]\]/g;
-  let inner = "";
-  let last = 0;
-  let m: RegExpExecArray | null;
-
-  while ((m = re.exec(cleaned)) !== null) {
-    if (m.index > last) {
-      inner += formatPlainSegment(cleaned.slice(last, m.index));
-    }
-    const emphasized = escapeXml(m[1].trim());
-    if (emphasized) {
-      inner += `<prosody pitch="+6%" rate="-4%" volume="+12%">${emphasized}</prosody><break time="140ms"/>`;
-    }
-    last = m.index + m[0].length;
-  }
-
-  if (last < cleaned.length) {
-    inner += formatPlainSegment(cleaned.slice(last));
-  }
+function buildNaturalSsml(rawSpeech: string, voiceName: string = DEFAULT_VOICE): string {
+  const normalized = normalizeVietnameseMathSpeech(rawSpeech);
+  // Đánh dấu vị trí ngắt nhịp TRƯỚC escapeXml để không bao giờ chèn break sau ";" của &quot;/&amp;
+  const marked = normalized.replace(/([.,;:!?])(?=\s|$)/g, `$1${PAUSE_TOKEN}`);
+  const escaped = escapeXml(marked).replaceAll(PAUSE_TOKEN, '<break time="240ms"/>');
 
   return (
     `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="vi-VN">` +
     `<voice name="${escapeXml(voiceName)}">` +
-    `<prosody pitch="+0Hz" rate="${DEFAULT_SPEECH_RATE}" volume="+0%">${inner}</prosody>` +
+    `<prosody rate="${DEFAULT_SPEECH_RATE}">${escaped}</prosody>` +
     `</voice></speak>`
   );
 }
 
 /**
- * SSML dự phòng an toàn (không lồng `<prosody>`, không `<break>`) trong trường hợp
- * Edge ReadAloud từ chối thẻ SSML nâng cao.
+ * SSML dự phòng đơn giản (không chứa `<break>`) nếu Edge ReadAloud từ chối thẻ break.
  */
 function buildSimpleFastSsml(rawSpeech: string, voiceName: string = DEFAULT_VOICE): string {
-  const plain = stripExpressiveMarkup(rawSpeech);
+  const normalized = normalizeVietnameseMathSpeech(rawSpeech);
   return (
     `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="vi-VN">` +
     `<voice name="${escapeXml(voiceName)}">` +
-    `<prosody pitch="+0Hz" rate="${DEFAULT_SPEECH_RATE}" volume="+0%">${escapeXml(plain)}</prosody>` +
+    `<prosody rate="${DEFAULT_SPEECH_RATE}">${escapeXml(normalized)}</prosody>` +
     `</voice></speak>`
   );
 }
@@ -421,19 +483,19 @@ async function synthesizeEdgeTtsChunk(
   voice: string = DEFAULT_VOICE,
   timeoutMs: number = 14000
 ): Promise<Buffer> {
-  const cleanText = sanitizeSpeechPreservingMarkup(text);
+  const cleanText = normalizeVietnameseMathSpeech(text);
   if (!cleanText) return Buffer.alloc(0);
 
-  const expressiveSsml = buildExpressiveSsml(cleanText, voice);
+  const naturalSsml = buildNaturalSsml(cleanText, voice);
   try {
-    return await sendSsmlToEdgeTts(expressiveSsml, timeoutMs);
-  } catch (expressiveErr) {
-    // Dự phòng 1 lần với SSML đơn giản (vẫn giữ rate="+16%") nếu Edge-TTS từ chối thẻ lồng
+    return await sendSsmlToEdgeTts(naturalSsml, timeoutMs);
+  } catch (naturalErr) {
+    // Dự phòng 1 lần với SSML không chứa <break> (vẫn giữ rate="+20%")
     const simpleSsml = buildSimpleFastSsml(cleanText, voice);
     try {
       return await sendSsmlToEdgeTts(simpleSsml, timeoutMs);
     } catch {
-      throw expressiveErr;
+      throw naturalErr;
     }
   }
 }
@@ -447,7 +509,7 @@ const LESSON_RESPONSE_SCHEMA = {
   properties: {
     topicTag: {
       type: Type.STRING,
-      description: "Chuyên đề ngắn gọn (2-5 từ), VD: Cực trị hàm số, Thể tích khối chóp."
+      description: "Chuyên đề ngắn gọn (2-5 từ), VD: Cực trị hàm số, Tiệm cận đồ thị, Thể tích khối chóp."
     },
     diagram: {
       type: Type.OBJECT,
@@ -482,6 +544,7 @@ const LESSON_RESPONSE_SCHEMA = {
               stroke: { type: Type.STRING },
               strokeWidth: { type: Type.NUMBER },
               dashed: { type: Type.BOOLEAN },
+              dashArray: { type: Type.STRING },
               fill: { type: Type.STRING },
               drawAtStep: { type: Type.INTEGER }
             },
@@ -537,27 +600,34 @@ const SYSTEM_PROMPT = `Bạn là thầy giáo chuyên luyện thi THPT Quốc Gi
 Nhiệm vụ của bạn là biên kịch bài giảng bảng trắng tương tác (4 đến 6 bước) giúp học sinh hiểu sâu bản chất.
 
 QUY TẮC BẮT BUỘC:
-1. Giọng văn sư phạm chuẩn thầy giáo TCT: xưng "Thầy" - gọi "các em" (VD: "Thầy chào các em", "Các em quan sát lên đề bài...", "Tại sao ta lại biến đổi như vậy?"). Tự nhiên, dứt khoát, rành mạch, tuyệt đối không dùng emoji.
-2. Nhấn nhá và ngắt nghỉ trong lời thoại (speech):
-   - TUYỆT ĐỐI KHÔNG chứa ký hiệu LaTeX thô (\\frac, \\sqrt, ^2, $, \\cdot, \\Leftrightarrow...). Phiên âm hoàn toàn sang tiếng Việt tự nhiên để giọng đọc Nam Minh đọc trôi chảy.
-   - BẮT BUỘC đánh dấu 1 đến 3 cụm từ khóa quan trọng nhất trong mỗi bước bằng cặp ngoặc vuông kép [[...]] để giọng đọc nhấn mạnh (VD: "Các em nhìn vào đồ thị, đường [[tiệm cận đứng]] chính là đường nét đứt tại [[x bằng âm 1]].").
-   - Dùng dấu gạch đứng | tại những chỗ thầy cần dừng lại một nhịp suy nghĩ trước khi chốt ý quan trọng.
+1. Giọng văn sư phạm chuẩn thầy giáo TCT: xưng "Thầy" - gọi "các em" (VD: "Thầy chào các em.", "Các em quan sát lên đề bài.", "Tại sao ta lại biến đổi như vậy?"). Tự nhiên, nhanh gọn, dứt khoát, tuyệt đối không dùng emoji.
+2. Lời thoại đọc (speech) chuẩn tiếng Việt tự nhiên cho giọng Nam Minh:
+   - TUYỆT ĐỐI KHÔNG chứa ký hiệu LaTeX thô (\\frac, \\sqrt, ^2, $, \\cdot, \\Leftrightarrow...), KHÔNG dùng ngoặc vuông [[...]] hay dấu gạch đứng |.
+   - Phiên âm hoàn toàn công thức sang tiếng Việt tự nhiên (VD: "i bằng hai ích trừ một phần ích cộng một", "ích tiến tới cộng trừ vô cùng", "ích bằng âm một").
+   - TUYỆT ĐỐI không lặp từ hoặc lặp tên biến cạnh nhau (không viết "y y bằng", "x x bằng").
+   - Dùng dấu phẩy (,) và dấu chấm (.) đúng nhịp giảng để giọng đọc ngắt nghỉ tự nhiên như người thật.
 3. Bước 0 (stepIndex = 0) LUÔN là "Bước 0: Phân tích đề bài":
    - Chỉ ra chính xác cụm từ khóa quan trọng xuất hiện nguyên văn (phần chữ thường, không nằm trong $...$) trên đề bài gốc và điền vào penAction = { type: "circle" hoặc "underline", target: "prompt", highlightText: "<cụm từ khóa nguyên văn>", color: "#DC2626" }.
    - Cảnh báo bẫy thường gặp và nêu định hướng giải tổng quát.
 4. TÔN TRỌNG 100% LỜI GIẢI GIÁO VIÊN (teacherSolution):
    - Nếu có teacherSolution, BẮT BUỘC giữ đúng phương pháp giải, công thức giải nhanh và mẹo của giáo viên.
    - Chỉ tách thành 4 đến 6 bước nhỏ rõ ràng và giải thích rõ "Tại sao" ở từng phép biến đổi, tuyệt đối không tự ý đổi sang cách giải khác.
+   - Ở bước cuối cùng chốt đáp án, đặt penAction = { type: "box", target: "board", color: "#DC2626" }.
 5. Công thức trên bảng (boardLatex):
    - MỌI biểu thức toán học, biến số, phương trình, phân số, giới hạn trong boardLatex BẮT BUỘC bọc chuẩn trong $...$ hoặc $$...$$ (VD: $$y = \\dfrac{2x-1}{x+1}$$). Không bao giờ để lệnh LaTeX trần bên ngoài dấu $.
-6. Hình vẽ & Chỉ dẫn trực quan (diagram và diagramNote):
-   - Nếu câu hỏi có imageUrl gốc từ file Word:
-     + BẮT BUỘC đặt diagram.type = "image_overlay", baseImageUrl = imageUrl, và elements = [] (TUYỆT ĐỐI KHÔNG tự đoán tọa độ để vẽ đè lên ảnh gốc).
-     + Ở các bước liên quan đến hình vẽ, điền trường diagramNote thật súc tích (tối đa 10-14 từ, dùng $...$ chuẩn KaTeX), VD: "Đường tiệm cận đứng là nét đứt thẳng đứng tại $x = -1$" hoặc "Đồ thị đi qua điểm $(0; -2)$ và $(2; 0)$".
-   - Nếu KHÔNG có imageUrl và câu hỏi thuộc hàm số, hình học hoặc xác suất:
-     + Sinh diagram.type = "svg_vector" trên viewBox = "0 0 360 280" với nét vẽ mảnh chuẩn SGK: stroke = "#1E293B", strokeWidth = 1.5; đường gióng/cạnh khuất dashed = true, stroke = "#64748B", strokeWidth = 1.1; chấm điểm gọn r = 3.
-     + Kết hợp highlightDiagramIds và diagramNote ngắn gọn nếu hữu ích.
-   - Nếu câu hỏi thuần đại số/tính toán không cần hình: đặt diagram.type = "none", elements = [].`;
+6. Vẽ lại Đồ thị & Hình học bằng SVG nét mảnh có chú thích trực tiếp trên hình (0 Byte Egress):
+   - Với MỌI câu hỏi liên quan đến Đồ thị hàm số (bậc ba, bậc bốn, phân thức hữu tỉ (ax+b)/(cx+d), mũ/logarit), Hình học không gian, Hình học Oxyz hoặc sơ đồ cây xác suất:
+     + BẮT BUỘC tự dựng lại hình vẽ sắc nét bằng SVG (diagram.type = "svg_vector", viewBox = "0 0 360 280"), KỂ CẢ KHI ĐỀ BÀI CÓ ĐÍNH KÈM ẢNH GỐC (imageUrl).
+     + Chuẩn đề thi Sở:
+       * Trục tọa độ Ox, Oy: kind = "line", stroke = "#334155", strokeWidth = 1.2, kèm 2 mũi tên nhọn tam giác ở đầu trục (kind = "path", fill = "#334155", stroke = "none", strokeWidth = 0) và các nhãn kind = "label" cho "x", "y", "O".
+       * Đường cong đồ thị hoặc cạnh thấy hình không gian: stroke = "#1E293B", strokeWidth = 1.5, fill = "none".
+       * Đường tiệm cận đứng/ngang, đường gióng tọa độ, cạnh khuất: dashed = true, stroke = "#64748B", strokeWidth = 1.1.
+       * Điểm đặc biệt (cực trị, giao điểm trục, điểm đi qua): kind = "point", r = 3.5.
+       * Chú thích trực tiếp lên hình bằng kind = "label" đặt gọn cạnh từng chi tiết, VD: "TCĐ: x = -1", "TCN: y = 1", "M(-2; 4)", "(0; 2)".
+     + ĐỒNG BỘ TÔ SÁNG: Gắn chính xác id của đường tiệm cận, đường gióng, điểm đặc biệt và nhãn chữ tương ứng vào highlightDiagramIds của đúng bước đang giảng (VD: khi giảng "Bước 1: Xét tiệm cận đứng", gắn ["tcd-line", "tcd-label"] vào highlightDiagramIds để các phần tử đó lập tức sáng đỏ #DC2626 trên hình vẽ).
+     + Có thể kèm thêm diagramNote ngắn gọn (8-14 từ, dùng $...$) khi hữu ích.
+   - Chỉ đặt diagram.type = "image_overlay" (baseImageUrl = imageUrl, elements = []) nếu câu hỏi có ảnh chụp/biểu đồ phức tạp không thể dựng bằng SVG vector.
+   - Nếu câu hỏi thuần đại số/tính toán không cần hình vẽ: đặt diagram.type = "none", elements = [].`;
 
 interface GenerateAiLessonRequest {
   mode?: "full" | "tts_only";
@@ -580,10 +650,27 @@ function sanitizeIdPart(raw: string): string {
     .slice(0, 64);
 }
 
+/**
+ * Ưu tiên tuyệt đối `svg_vector` (JSON ~1-2 KB, 0 byte Egress, tô sáng trực tiếp từng nét)
+ * kể cả khi đề có ảnh gốc `imageUrl`. Chỉ fallback sang `image_overlay` nếu không có nét SVG.
+ */
 function normalizeDiagram(raw: any, imageUrl?: string): AiQuestionDiagram {
   const cleanImage = String(imageUrl || "").trim();
+  const rawType = raw?.type;
+  const elements = Array.isArray(raw?.elements) ? normalizeElements(raw.elements) : [];
+
+  if (rawType === "svg_vector" && elements.length > 0) {
+    return {
+      type: "svg_vector",
+      viewBox:
+        typeof raw?.viewBox === "string" && raw.viewBox.trim()
+          ? raw.viewBox.trim()
+          : "0 0 360 280",
+      elements
+    };
+  }
+
   if (cleanImage) {
-    // Ảnh gốc từ đề Word: không vẽ đè tọa độ mù lên ảnh, chỉ dùng ảnh gốc + thẻ diagramNote
     return {
       type: "image_overlay",
       viewBox: "0 0 360 280",
@@ -592,25 +679,19 @@ function normalizeDiagram(raw: any, imageUrl?: string): AiQuestionDiagram {
     };
   }
 
-  const rawType = raw?.type;
-  if (rawType !== "svg_vector" && rawType !== "image_overlay") {
-    return { type: "none", viewBox: "0 0 360 280", elements: [] };
+  if (rawType === "image_overlay" && typeof raw?.baseImageUrl === "string" && raw.baseImageUrl.trim()) {
+    return {
+      type: "image_overlay",
+      viewBox:
+        typeof raw?.viewBox === "string" && raw.viewBox.trim()
+          ? raw.viewBox.trim()
+          : "0 0 360 280",
+      baseImageUrl: raw.baseImageUrl.trim(),
+      elements: []
+    };
   }
 
-  const elements = Array.isArray(raw?.elements) ? normalizeElements(raw.elements) : [];
-  if (rawType === "svg_vector" && elements.length === 0) {
-    return { type: "none", viewBox: "0 0 360 280", elements: [] };
-  }
-
-  return {
-    type: rawType,
-    viewBox:
-      typeof raw?.viewBox === "string" && raw.viewBox.trim()
-        ? raw.viewBox.trim()
-        : "0 0 360 280",
-    baseImageUrl: rawType === "image_overlay" ? raw?.baseImageUrl : undefined,
-    elements: rawType === "image_overlay" ? [] : elements
-  };
+  return { type: "none", viewBox: "0 0 360 280", elements: [] };
 }
 
 function normalizeElements(rawList: any[]): AiDiagramElement[] {
@@ -620,17 +701,20 @@ function normalizeElements(rawList: any[]): AiDiagramElement[] {
   rawList.forEach((item, idx) => {
     if (!item || !allowedKinds.has(item.kind)) return;
     const dashed = Boolean(item.dashed);
+    const hasExplicitNoStroke = item.stroke === "none" || item.strokeWidth === 0;
     const el: AiDiagramElement = {
       id: String(item.id || `el-${idx}`),
       kind: item.kind,
-      stroke:
-        typeof item.stroke === "string" && item.stroke.trim()
+      stroke: hasExplicitNoStroke
+        ? "none"
+        : typeof item.stroke === "string" && item.stroke.trim()
           ? item.stroke.trim()
           : dashed
             ? "#64748B"
             : "#1E293B",
-      strokeWidth:
-        typeof item.strokeWidth === "number" && item.strokeWidth > 0
+      strokeWidth: hasExplicitNoStroke
+        ? 0
+        : typeof item.strokeWidth === "number" && item.strokeWidth > 0
           ? Math.min(2.2, item.strokeWidth)
           : dashed
             ? 1.1
@@ -639,6 +723,12 @@ function normalizeElements(rawList: any[]): AiDiagramElement[] {
       drawAtStep: typeof item.drawAtStep === "number" ? Math.max(0, Math.floor(item.drawAtStep)) : 0
     };
 
+    if (typeof item.dashArray === "string" && item.dashArray.trim()) {
+      el.dashArray = item.dashArray.trim();
+    }
+    if (typeof item.onlyWhenHighlighted === "boolean") {
+      el.onlyWhenHighlighted = item.onlyWhenHighlighted;
+    }
     if (typeof item.d === "string") el.d = item.d;
     if (typeof item.x1 === "number") el.x1 = item.x1;
     if (typeof item.y1 === "number") el.y1 = item.y1;
@@ -646,7 +736,14 @@ function normalizeElements(rawList: any[]): AiDiagramElement[] {
     if (typeof item.y2 === "number") el.y2 = item.y2;
     if (typeof item.cx === "number") el.cx = item.cx;
     if (typeof item.cy === "number") el.cy = item.cy;
-    if (typeof item.r === "number") el.r = item.kind === "point" ? Math.min(4, item.r) : item.r;
+    if (item.kind === "point") {
+      el.r =
+        typeof item.r === "number" && item.r > 0
+          ? Math.min(4.5, Math.max(2.5, item.r))
+          : 3.5;
+    } else if (typeof item.r === "number") {
+      el.r = item.r;
+    }
     if (typeof item.x === "number") el.x = item.x;
     if (typeof item.y === "number") el.y = item.y;
     if (typeof item.text === "string") el.text = item.text;
@@ -677,9 +774,10 @@ function normalizePenAction(raw: any, stepIndex: number): AiPenAction | undefine
 
 /**
  * Dùng chung cho cả mode="full" và mode="tts_only":
- * Thu âm từng bước bằng Edge-TTS SSML biểu cảm, đo thời lượng thực tế từng MPEG frame
- * (`measureMp3DurationMs`) + đệm an toàn 450ms để tuyệt đối không cắt ngang giọng đọc,
- * ghép 1 file MP3 duy nhất và upload lên Supabase Storage bucket "exam-media".
+ * - Chuẩn hóa lời thoại bằng `normalizeVietnameseMathSpeech` (không lặp "y y", không đọc ngọng).
+ * - Thu âm từng bước bằng Edge-TTS (`rate="+20%"`, không `pitch`/`volume`, ngắt nghỉ `<break time="240ms"/>`).
+ * - Đo chính xác thời lượng từng MPEG frame (`measureMp3DurationMs`) + đệm an toàn 450ms để không cắt ngang câu.
+ * - Ghép 1 file MP3 duy nhất và upload lên Supabase Storage bucket "exam-media".
  */
 async function synthesizeStepsAndUploadAudio(params: {
   examId: string;
@@ -702,7 +800,7 @@ async function synthesizeStepsAndUploadAudio(params: {
   for (let i = 0; i < rawSteps.length; i++) {
     const st = rawSteps[i];
     const rawSpeech = String(st?.speech || "").trim();
-    const ttsSpeech = sanitizeSpeechPreservingMarkup(rawSpeech);
+    const ttsSpeech = normalizeVietnameseMathSpeech(rawSpeech);
     let stepDurationMs = estimateSpeechDurationMs(ttsSpeech || rawSpeech);
 
     if (ttsAvailable && ttsSpeech) {
@@ -870,7 +968,7 @@ export async function POST(req: NextRequest) {
     }
 
     /* -------------------------------------------------------------- */
-    /* CHẾ ĐỘ 2: full (Gemini 3.5 Flash Lite + Edge-TTS SSML Nam Minh)*/
+    /* CHẾ ĐỘ 2: full (Gemini 3.5 Flash Lite + Edge-TTS Nam Minh +20%)*/
     /* -------------------------------------------------------------- */
     const examId = String(body.examId || "").trim();
     const questionId = String(body.questionId || "").trim();
@@ -911,13 +1009,13 @@ export async function POST(req: NextRequest) {
       `Các phương án:\n${optionsBlock}`,
       correctAnswer ? `Đáp án đúng: ${correctAnswer}` : "Đáp án đúng: (tự xác định chính xác)",
       imageUrl
-        ? `Ảnh gốc từ đề thi (imageUrl): ${imageUrl} (Hãy dùng image_overlay với elements=[] và viết diagramNote chỉ dẫn trực quan cho từng bước liên quan)`
-        : "Ảnh gốc từ đề thi: Không có",
+        ? `Ảnh gốc từ đề thi (imageUrl): ${imageUrl} (Nếu là đồ thị hàm số, hình học không gian hay Oxyz thì HÃY DỰNG LẠI BẰNG svg_vector viewBox="0 0 360 280" có chú thích trực tiếp như TCĐ/TCN/tọa độ điểm và gắn highlightDiagramIds; chỉ dùng image_overlay nếu ảnh không thể vẽ vector)`
+        : "Ảnh gốc từ đề thi: Không có (Nếu câu thuộc đồ thị hàm số, hình học không gian, Oxyz hoặc xác suất thì dựng bằng svg_vector nét mảnh chuẩn đề thi Sở)",
       teacherSolution
         ? `LỜI GIẢI & MẸO CỦA GIÁO VIÊN (BẮT BUỘC BÁM SÁT 100%):\n${teacherSolution}`
         : "Lời giải giáo viên: Chưa có, hãy giải theo phương pháp chuẩn sách giáo khoa THPT dễ hiểu nhất.",
       "",
-      "Hãy xuất JSON gồm topicTag, diagram và 4 đến 6 steps đúng chuẩn sư phạm, có đánh dấu [[từ khóa]] và | trong speech."
+      "Hãy xuất JSON gồm topicTag, diagram và 4 đến 6 steps đúng chuẩn sư phạm, lời thoại speech thuần tiếng Việt tự nhiên (không có [[...]], không lặp từ, không LaTeX thô)."
     ].join("\n\n");
 
     const response = await ai.models.generateContent({
