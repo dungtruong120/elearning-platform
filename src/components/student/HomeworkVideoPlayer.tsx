@@ -1319,8 +1319,10 @@ function TeacherAnnotationsOverlay({
               <motion.path
                 key={`${questionId}-ann-${ann.id}`}
                 d={`M ${ann.x1} ${ann.y1} L ${x2} ${y2}`}
-                initial={{ pathLength: 0, opacity: 0.35 }}
-                animate={{ pathLength: 1, opacity }}
+                pathLength={1}
+strokeDasharray={1}
+initial={{ strokeDashoffset: 1, opacity: 0.4 }}
+animate={{ strokeDashoffset: 0, opacity }}
                 transition={{ duration: 0.5, ease: "easeOut" }}
                 fill="none"
                 stroke={stroke}
