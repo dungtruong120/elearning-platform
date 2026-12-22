@@ -31,9 +31,14 @@ import type {
   AiLessonStep,
   AiQuestionDiagram,
   AiQuestionLesson,
+  ImportedLessonItem,
+  LessonPackPayload,
+  LessonStep,
   TeacherAnnotationItem,
   VirtualTimelineSegment
 } from "@/types/ai-lesson";
+
+export type { LessonStep, ImportedLessonItem, LessonPackPayload };
 
 /** Kiểu mở rộng nội bộ tương thích ngược 100% với `src/types/ai-lesson.ts`. */
 interface StatementVerdict {
@@ -135,11 +140,18 @@ type StudioQuestionDiagram = AiQuestionDiagram & {
 type StudioLessonStep = AiLessonStep & {
   statementVerdicts?: StatementVerdict[];
   highlightLabels?: string[];
+  highlightParts?: string[];
+  boardLines?: string[];
+  title?: string;
 };
 
 type StudioQuestionLesson = AiQuestionLesson & {
   diagram?: StudioQuestionDiagram;
   mathScene?: MathScene;
+  customSvg?: string;
+  caption?: string;
+  durationMs?: number;
+  orderIndex?: number;
 };
 
 /* ------------------------------------------------------------------ */
@@ -148,8 +160,13 @@ type StudioQuestionLesson = AiQuestionLesson & {
 
 export interface HomeworkVideoPlayerProps {
   examTitle: string;
-  /** Nếu không truyền hoặc rỗng, tự động dùng bộ 3 câu Toán 12 mẫu DEMO_AI_LESSONS. */
-  lessons?: AiQuestionLesson[];
+  /**
+   * Danh sách bài giảng AI thật (hỗ trợ cả `AiQuestionLesson` và `ImportedLessonItem` từ `lesson-pack.json`).
+   * Mặc định KHÔNG tự chèn 3 câu mẫu `DEMO_AI_LESSONS` khi danh sách rỗng.
+   */
+  lessons?: Array<AiQuestionLesson | ImportedLessonItem>;
+  /** Chỉ bật `true` khi muốn xem trước độc lập bằng 3 câu mẫu `DEMO_AI_LESSONS` (mặc định `false`). */
+  useDemoIfEmpty?: boolean;
   /** Số thứ tự các câu học sinh làm sai (để lọc "Chỉ phát câu làm sai"). */
   wrongQuestionNumbers?: number[];
   mediaMap?: Record<string, string>;
@@ -164,10 +181,178 @@ export interface HomeworkVideoPlayerProps {
 /* ------------------------------------------------------------------ */
 
 const SPEEDS = [1, 1.25, 1.5, 2];
+const INTER_QUESTION_PAUSE_MS = 1200;
 const PEN_RED = "#DC2626";
 const INK = "#1E293B";
 const DEFAULT_VIEWBOX = "0 0 360 280";
 const PAPER_SCROLL_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
+
+/**
+ * Làm sạch chuỗi `customSvg` do Local Studio sinh ra trước khi render:
+ * - Bắt buộc bắt đầu bằng thẻ `<svg` hợp lệ (sau khi bỏ XML prolog / comment nếu có).
+ * - Loại bỏ triệt để `<script>`, `<foreignObject>`, `<iframe>`, `<object>`, `<embed>`,
+ *   thuộc tính sự kiện `on*`, và giao thức `javascript:` / `vbscript:` / `data:text/html`.
+ */
+export function sanitizeCustomSvg(raw?: string | null): string | null {
+  if (!raw || typeof raw !== "string") return null;
+  let cleaned = raw
+    .trim()
+    .replace(/^<\?xml[\s\S]*?\?>\s*/i, "")
+    .replace(/^<!DOCTYPE[\s\S]*?>\s*/i, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .trim();
+
+  if (!/^<svg[\s>]/i.test(cleaned)) return null;
+  const closeIdx = cleaned.toLowerCase().lastIndexOf("</svg>");
+  if (closeIdx === -1) return null;
+  cleaned = cleaned.slice(0, closeIdx + 6);
+
+  cleaned = cleaned
+    .replace(/<script\b[\s\S]*?<\/script>/gi, "")
+    .replace(/<script\b[^>]*\/?>/gi, "")
+    .replace(/<foreignObject\b[\s\S]*?<\/foreignObject>/gi, "")
+    .replace(/<iframe\b[\s\S]*?<\/iframe>/gi, "")
+    .replace(/<object\b[\s\S]*?<\/object>/gi, "")
+    .replace(/<embed\b[^>]*\/?>/gi, "")
+    .replace(/<applet\b[\s\S]*?<\/applet>/gi, "")
+    .replace(/<link\b[^>]*\/?>/gi, "")
+    .replace(/<meta\b[^>]*\/?>/gi, "")
+    .replace(/<base\b[^>]*\/?>/gi, "");
+
+  // Làm sạch nội dung bên trong thẻ <style> nếu có
+  cleaned = cleaned.replace(/<style\b([^>]*)>([\s\S]*?)<\/style>/gi, (_m, attrs, css: string) => {
+    const safeCss = String(css || "")
+      .replace(/@import\b[^;]*;?/gi, "")
+      .replace(/expression\s*\([^)]*\)/gi, "")
+      .replace(/url\s*\(\s*["']?\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^)]*\)/gi, "none");
+    return `<style${attrs}>${safeCss}</style>`;
+  });
+
+  // Lặp loại bỏ triệt để mọi thuộc tính event handler on*=
+  let prev = "";
+  while (prev !== cleaned) {
+    prev = cleaned;
+    cleaned = cleaned.replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+  }
+
+  // Vô hiệu hóa href / xlink:href / src độc hại
+  cleaned = cleaned.replace(
+    /\s+(?:xlink:)?(?:href|src|action|formaction)\s*=\s*(?:"\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^"]*"|'\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^']*'|[^\s>]*javascript:[^\s>]*)/gi,
+    ""
+  );
+
+  // Loại bỏ javascript:/expression() trong thuộc tính style nội tuyến
+  cleaned = cleaned.replace(
+    /\s+style\s*=\s*("([^"]*)"|'([^']*)')/gi,
+    (_m, _quoted, dVal: string | undefined, sVal: string | undefined) => {
+      const val = dVal ?? sVal ?? "";
+      const safe = val
+        .replace(/expression\s*\([^)]*\)/gi, "")
+        .replace(/(?:javascript|vbscript)\s*:/gi, "");
+      return ` style="${safe.replace(/"/g, "&quot;")}"`;
+    }
+  );
+
+  return /^<svg[\s>]/i.test(cleaned) && /<\/svg>$/i.test(cleaned) ? cleaned : null;
+}
+
+/**
+ * Chuẩn hóa cả dữ liệu `AiQuestionLesson` hiện có lẫn `ImportedLessonItem` từ `lesson-pack.json`
+ * về một cấu trúc thống nhất để trình phát hoạt động ổn định 100%.
+ */
+export function normalizeIncomingLesson(
+  raw: AiQuestionLesson | ImportedLessonItem,
+  index: number
+): StudioQuestionLesson {
+  const anyRaw = raw as any;
+  const qNum = Number(anyRaw?.questionNumber ?? anyRaw?.orderIndex) || index + 1;
+  const qId = String(anyRaw?.questionId || `q-${qNum}`).trim();
+  const rawSteps: any[] = Array.isArray(anyRaw?.steps) ? anyRaw.steps : [];
+
+  let cursor = 0;
+  const steps: StudioLessonStep[] = rawSteps.map((st: any, sIdx: number) => {
+    const rawStart = Number(st?.startMs);
+    const rawEnd = Number(st?.endMs);
+    const startMs = Number.isFinite(rawStart) && rawStart >= 0 ? rawStart : cursor;
+    const endMs =
+      Number.isFinite(rawEnd) && rawEnd > startMs ? rawEnd : startMs + 3500;
+    cursor = Math.max(cursor, endMs);
+
+    const boardLines = Array.isArray(st?.boardLines)
+      ? st.boardLines.map((l: unknown) => String(l ?? "").trim()).filter(Boolean)
+      : undefined;
+    const boardLatex =
+      typeof st?.boardLatex === "string" && st.boardLatex.trim()
+        ? st.boardLatex
+        : boardLines && boardLines.length > 0
+          ? boardLines.join("\n")
+          : "";
+    const boardTitle = String(st?.boardTitle ?? st?.title ?? "").trim() || undefined;
+
+    const mergedHighlightIds: string[] = [];
+    const seenHl = new Set<string>();
+    const addHl = (arr: unknown) => {
+      if (!Array.isArray(arr)) return;
+      arr.forEach((v) => {
+        const clean = String(v || "").trim();
+        if (clean && !seenHl.has(clean)) {
+          seenHl.add(clean);
+          mergedHighlightIds.push(clean);
+        }
+      });
+    };
+    addHl(st?.highlightDiagramIds);
+    addHl(st?.highlightParts);
+
+    return {
+      ...st,
+      id: st?.id,
+      stepIndex: typeof st?.stepIndex === "number" ? st.stepIndex : sIdx,
+      startMs,
+      endMs,
+      speech: String(st?.speech ?? ""),
+      title: st?.title ?? boardTitle,
+      boardTitle,
+      boardLines,
+      boardLatex,
+      highlightParts: Array.isArray(st?.highlightParts) ? st.highlightParts : undefined,
+      highlightDiagramIds: mergedHighlightIds.length > 0 ? mergedHighlightIds : undefined,
+      highlightLabels: Array.isArray(st?.highlightLabels) ? st.highlightLabels : undefined
+    };
+  });
+
+  const maxStepEnd = steps.reduce((acc, s) => Math.max(acc, s.endMs || 0), 0);
+  const rawDur = Number(anyRaw?.totalDurationMs ?? anyRaw?.durationMs);
+  const totalDurationMs = Math.max(
+    3000,
+    Number.isFinite(rawDur) && rawDur > 0 ? rawDur : maxStepEnd || 3000
+  );
+
+  return {
+    ...anyRaw,
+    questionId: qId,
+    questionNumber: qNum,
+    orderIndex: Number(anyRaw?.orderIndex) || qNum,
+    questionLabel: String(anyRaw?.questionLabel || `Câu ${qNum}`).trim(),
+    promptHtml: String(anyRaw?.promptHtml ?? "").trim(),
+    audioUrl:
+      typeof anyRaw?.audioUrl === "string" && anyRaw.audioUrl.trim()
+        ? anyRaw.audioUrl.trim()
+        : undefined,
+    durationMs: totalDurationMs,
+    totalDurationMs,
+    customSvg:
+      typeof anyRaw?.customSvg === "string" && anyRaw.customSvg.trim()
+        ? anyRaw.customSvg.trim()
+        : undefined,
+    caption:
+      typeof anyRaw?.caption === "string" && anyRaw.caption.trim()
+        ? anyRaw.caption.trim()
+        : undefined,
+    mathScene: anyRaw?.mathScene ?? anyRaw?.diagram?.mathScene,
+    steps
+  };
+}
 
 const ANNOTATION_HEX: Record<TeacherAnnotationItem["color"], string> = {
   red: "#DC2626",
@@ -3122,6 +3307,7 @@ function MathSceneRenderer({
   questionId,
   questionLabel,
   stepIdx,
+  currentStepIndex,
   hasStarted,
   showAll,
   totalSteps,
@@ -3130,15 +3316,17 @@ function MathSceneRenderer({
   scene: Space3DScene | Function2DScene;
   questionId: string;
   questionLabel: string;
-  stepIdx: number;
+  stepIdx?: number;
+  currentStepIndex?: number;
   hasStarted: boolean;
   showAll: boolean;
   totalSteps: number;
   isFullscreen: boolean;
 }) {
+  const resolvedStepIdx = currentStepIndex ?? stepIdx ?? 0;
   const lastStep = Math.max(0, totalSteps - 1);
-  const spaceEffectiveStep = showAll ? lastStep : hasStarted ? Math.max(stepIdx, 0) : 0;
-  const overlayEffectiveStep = showAll ? lastStep : hasStarted ? stepIdx : -1;
+  const spaceEffectiveStep = showAll ? lastStep : hasStarted ? Math.max(resolvedStepIdx, 0) : 0;
+  const overlayEffectiveStep = showAll ? lastStep : hasStarted ? resolvedStepIdx : -1;
 
   return (
     <div
@@ -3169,29 +3357,92 @@ function MathSceneRenderer({
   );
 }
 
-/** Khung hình đề gốc hoặc Engine dựng hình toán học bên phải (nền trắng, đồng bộ đúng nhịp từng bước). */
+/**
+ * Hiển thị `customSvg` đã qua bộ lọc an toàn (`sanitizeCustomSvg`) — Ưu tiên cao nhất cho hình do Local Studio vẽ.
+ * Hỗ trợ tô sáng đồng bộ các phần tử có `id` khớp `highlightParts` của bước đang giảng.
+ */
+function CustomSvgView({
+  svgHtml,
+  questionLabel,
+  highlightParts,
+  isFullscreen
+}: {
+  svgHtml: string;
+  questionLabel: string;
+  highlightParts: string[];
+  isFullscreen: boolean;
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const highlightKey = highlightParts.join("|");
+
+  useEffect(() => {
+    const root = containerRef.current;
+    if (!root) return;
+
+    const prevHighlighted = root.querySelectorAll<SVGElement>("[data-tct-hl='1']");
+    prevHighlighted.forEach((el) => {
+      el.removeAttribute("data-tct-hl");
+      el.style.filter = "";
+      el.style.transition = "";
+    });
+
+    if (highlightParts.length === 0) return;
+    const wanted = new Set(highlightParts.map((p) => p.trim()).filter(Boolean));
+    if (wanted.size === 0) return;
+
+    const nodes = root.querySelectorAll<SVGElement>("[id]");
+    nodes.forEach((el) => {
+      if (wanted.has(el.id)) {
+        el.setAttribute("data-tct-hl", "1");
+        el.style.transition = "filter 220ms ease, opacity 220ms ease";
+        el.style.filter = "drop-shadow(0 0 4px rgba(220, 38, 38, 0.7))";
+      }
+    });
+  }, [svgHtml, highlightKey, highlightParts]);
+
+  return (
+    <div
+      ref={containerRef}
+      role="img"
+      aria-label={"Hình minh họa " + questionLabel}
+      className={cn(
+        "w-full h-full flex items-center justify-center [&>svg]:w-full [&>svg]:h-full [&>svg]:object-contain",
+        isFullscreen ? "[&>svg]:max-h-[46vh]" : "[&>svg]:max-h-[280px]"
+      )}
+      dangerouslySetInnerHTML={{ __html: svgHtml }}
+    />
+  );
+}
+
+/** Khung hình minh họa bên phải theo thứ tự ưu tiên: customSvg -> mathScene -> imageUrl gốc -> SVG vector cũ. */
 function TopQuestionVisual({
   lesson,
+  sanitizedCustomSvg,
   mathScene,
   resolvedImageUrl,
   stepIdx,
   hasStarted,
   showAll,
   highlightIds,
+  highlightParts,
   highlightLabels,
   diagramNote,
+  caption,
   isFullscreen,
   mediaMap
 }: {
   lesson: AiQuestionLesson;
+  sanitizedCustomSvg?: string | null;
   mathScene?: MathScene;
   resolvedImageUrl?: string;
   stepIdx: number;
   hasStarted: boolean;
   showAll: boolean;
   highlightIds: Set<string>;
+  highlightParts: string[];
   highlightLabels: string[];
   diagramNote?: string;
+  caption?: string;
   isFullscreen: boolean;
   mediaMap?: Record<string, string>;
 }) {
@@ -3199,17 +3450,21 @@ function TopQuestionVisual({
   const teacherAnnotations = Array.isArray(lesson.annotations) ? lesson.annotations : [];
   const hasTeacherAnnotations = teacherAnnotations.length > 0;
   const hasBaseImage = Boolean(resolvedImageUrl);
+  const useCustomSvg = Boolean(sanitizedCustomSvg);
 
   const canRenderFunction2D = useMemo(() => {
-    if (!mathScene || mathScene.mode !== "function_2d" || hasTeacherAnnotations) return false;
+    if (useCustomSvg || !mathScene || mathScene.mode !== "function_2d" || hasTeacherAnnotations) {
+      return false;
+    }
     return compileSafeMathExpression(mathScene.expression) !== null;
-  }, [mathScene, hasTeacherAnnotations]);
+  }, [useCustomSvg, mathScene, hasTeacherAnnotations]);
 
-  const useSpace3D = mathScene?.mode === "space_3d";
-  const useFunction2D = canRenderFunction2D && mathScene?.mode === "function_2d";
-  const useImageScan = Boolean(hasBaseImage && mathScene?.mode === "image_scan");
+  const useSpace3D = !useCustomSvg && mathScene?.mode === "space_3d";
+  const useFunction2D = !useCustomSvg && canRenderFunction2D && mathScene?.mode === "function_2d";
+  const useImageScan = Boolean(!useCustomSvg && hasBaseImage && mathScene?.mode === "image_scan");
   const hasLegacySvgVector = Boolean(
-    !useSpace3D &&
+    !useCustomSvg &&
+      !useSpace3D &&
       !useFunction2D &&
       !hasBaseImage &&
       diagram &&
@@ -3217,7 +3472,9 @@ function TopQuestionVisual({
       diagram.elements.length > 0
   );
 
-  if (!useSpace3D && !useFunction2D && !hasBaseImage && !hasLegacySvgVector) return null;
+  if (!useCustomSvg && !useSpace3D && !useFunction2D && !hasBaseImage && !hasLegacySvgVector) {
+    return null;
+  }
 
   const annotationEffectiveStep = showAll
     ? Math.max(0, lesson.steps.length - 1)
@@ -3230,13 +3487,23 @@ function TopQuestionVisual({
       ? Math.max(stepIdx, 0)
       : 0;
 
+  const activeCaption = (hasStarted || showAll ? diagramNote : undefined) || caption;
+
   return (
     <div className="flex flex-col items-center justify-center bg-white w-full">
-      {useSpace3D && mathScene && mathScene.mode === "space_3d" ? (
+      {useCustomSvg && sanitizedCustomSvg ? (
+        <CustomSvgView
+          svgHtml={sanitizedCustomSvg}
+          questionLabel={lesson.questionLabel}
+          highlightParts={hasStarted || showAll ? highlightParts : []}
+          isFullscreen={isFullscreen}
+        />
+      ) : useSpace3D && mathScene && mathScene.mode === "space_3d" ? (
         <MathSceneRenderer
           scene={mathScene}
           questionId={lesson.questionId}
           questionLabel={lesson.questionLabel}
+          currentStepIndex={stepIdx}
           stepIdx={stepIdx}
           hasStarted={hasStarted}
           showAll={showAll}
@@ -3248,6 +3515,7 @@ function TopQuestionVisual({
           scene={mathScene}
           questionId={lesson.questionId}
           questionLabel={lesson.questionLabel}
+          currentStepIndex={stepIdx}
           stepIdx={stepIdx}
           hasStarted={hasStarted}
           showAll={showAll}
@@ -3315,9 +3583,9 @@ function TopQuestionVisual({
         )
       )}
 
-      {(hasStarted || showAll) && diagramNote && (
+      {activeCaption && (
         <motion.p
-          key={lesson.questionId + "-note-" + stepIdx}
+          key={lesson.questionId + "-note-" + (diagramNote ? stepIdx : "caption")}
           initial={{ opacity: 0, y: 3 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.22 }}
@@ -3326,7 +3594,7 @@ function TopQuestionVisual({
             isFullscreen ? "text-[13px]" : "text-[11.5px]"
           )}
         >
-          <MathTextRenderer text={diagramNote} mediaMap={mediaMap} />
+          <MathTextRenderer text={activeCaption} mediaMap={mediaMap} />
         </motion.p>
       )}
     </div>
@@ -3511,15 +3779,21 @@ function IconButton({
 export default function HomeworkVideoPlayer({
   examTitle,
   lessons,
+  useDemoIfEmpty = false,
   wrongQuestionNumbers,
   mediaMap,
   initialQuestionNumber,
   jumpSignal = 0
 }: HomeworkVideoPlayerProps) {
-  const baseLessons = useMemo(
-    () => (lessons && lessons.length > 0 ? lessons : DEMO_AI_LESSONS),
-    [lessons]
-  );
+  const baseLessons = useMemo<StudioQuestionLesson[]>(() => {
+    if (Array.isArray(lessons) && lessons.length > 0) {
+      return lessons.map((item, idx) => normalizeIncomingLesson(item, idx));
+    }
+    if (useDemoIfEmpty) {
+      return DEMO_AI_LESSONS.map((item, idx) => normalizeIncomingLesson(item, idx));
+    }
+    return [];
+  }, [lessons, useDemoIfEmpty]);
 
   const wrongSet = useMemo(() => new Set(wrongQuestionNumbers ?? []), [wrongQuestionNumbers]);
   const wrongCount = useMemo(
@@ -3557,6 +3831,7 @@ export default function HomeworkVideoPlayer({
   const [showAllSolution, setShowAllSolution] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [hover, setHover] = useState<{ pct: number; ms: number } | null>(null);
+  const [transitionTargetLabel, setTransitionTargetLabel] = useState<string | null>(null);
 
   const globalRef = useRef(0);
   const playingRef = useRef(false);
@@ -3565,6 +3840,8 @@ export default function HomeworkVideoPlayer({
   const totalRef = useRef(totalMs);
   const timelineRef = useRef(timeline);
   const draggingRef = useRef(false);
+  const transitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isTransitioningRef = useRef<boolean>(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -3609,10 +3886,40 @@ export default function HomeworkVideoPlayer({
   const hasStarted = playing || localMs > 50;
   const currentStep: AiLessonStep | undefined =
     lesson && stepIdx >= 0 ? lesson.steps[stepIdx] : undefined;
-  const highlightIds = useMemo(
-    () => new Set(currentStep?.highlightDiagramIds ?? []),
-    [currentStep]
-  );
+  const highlightIds = useMemo(() => {
+    const out = new Set<string>(currentStep?.highlightDiagramIds ?? []);
+    const parts = (currentStep as StudioLessonStep | undefined)?.highlightParts;
+    if (Array.isArray(parts)) {
+      parts.forEach((p) => {
+        const clean = String(p || "").trim();
+        if (clean) out.add(clean);
+      });
+    }
+    return out;
+  }, [currentStep]);
+
+  const activeHighlightParts = useMemo(() => {
+    if (!lesson) return [] as string[];
+    if (showAllSolution) {
+      const seen = new Set<string>();
+      const out: string[] = [];
+      lesson.steps.forEach((st) => {
+        const stepExt = st as StudioLessonStep;
+        const combined = [...(stepExt.highlightParts ?? []), ...(stepExt.highlightDiagramIds ?? [])];
+        combined.forEach((id) => {
+          const clean = String(id || "").trim();
+          if (clean && !seen.has(clean)) {
+            seen.add(clean);
+            out.push(clean);
+          }
+        });
+      });
+      return out;
+    }
+    const curExt = currentStep as StudioLessonStep | undefined;
+    const rawList = [...(curExt?.highlightParts ?? []), ...(curExt?.highlightDiagramIds ?? [])];
+    return Array.from(new Set(rawList.map((id) => String(id || "").trim()).filter(Boolean)));
+  }, [lesson, currentStep, showAllSolution]);
   const activeHighlightLabels = useMemo(() => {
     if (!lesson) return [] as string[];
     if (showAllSolution) {
@@ -3659,14 +3966,27 @@ export default function HomeworkVideoPlayer({
     return extractFirstImageUrlFromPrompt(lesson.promptHtml, mediaMap);
   }, [lesson, mediaMap]);
 
+  const sanitizedCustomSvg = useMemo(() => {
+    if (!lesson) return null;
+    const ext = lesson as StudioQuestionLesson;
+    return sanitizeCustomSvg(ext.customSvg);
+  }, [lesson]);
+
   const mathScene = useMemo<MathScene | undefined>(() => {
     if (!lesson) return undefined;
     const ext = lesson as StudioQuestionLesson;
     return ext.mathScene ?? ext.diagram?.mathScene;
   }, [lesson]);
 
+  const lessonCaption = useMemo(() => {
+    if (!lesson) return undefined;
+    const ext = lesson as StudioQuestionLesson;
+    return ext.caption?.trim() || undefined;
+  }, [lesson]);
+
   const hasVisual = useMemo(() => {
     if (!lesson) return false;
+    if (sanitizedCustomSvg) return true;
     if (mathScene) return true;
     if (resolvedImageUrl) return true;
     return Boolean(
@@ -3674,7 +3994,7 @@ export default function HomeworkVideoPlayer({
         lesson.diagram.type === "svg_vector" &&
         lesson.diagram.elements.length > 0
     );
-  }, [lesson, mathScene, resolvedImageUrl]);
+  }, [lesson, sanitizedCustomSvg, mathScene, resolvedImageUrl]);
 
   /* ---- Nhận diện Đúng/Sai (a, b, c, d) vs Trắc nghiệm 4 lựa chọn (A, B, C, D) ---- */
   const isTrueFalse = useMemo(() => isTrueFalseQuestion(lesson), [lesson]);
@@ -3782,9 +4102,21 @@ export default function HomeworkVideoPlayer({
       ? notebookLines[activeLineIndex].key
       : "";
 
+  const clearInterQuestionTransition = useCallback(() => {
+    if (transitionTimerRef.current !== null) {
+      clearTimeout(transitionTimerRef.current);
+      transitionTimerRef.current = null;
+    }
+    isTransitioningRef.current = false;
+    setTransitionTargetLabel(null);
+  }, []);
+
+  useEffect(() => () => clearInterQuestionTransition(), [clearInterQuestionTransition]);
+
   /* ---- Seek đồng bộ sai số 0ms theo scaleRatio thực tế của file MP3 ---- */
   const seekToGlobalMs = useCallback(
     (ms: number) => {
+      clearInterQuestionTransition();
       const tl = timelineRef.current;
       const clamped = clamp(ms, 0, totalRef.current);
       globalRef.current = clamped;
@@ -3834,7 +4166,54 @@ export default function HomeworkVideoPlayer({
         a.pause();
       }
     },
-    [isAudioUsable]
+    [isAudioUsable, clearInterQuestionTransition]
+  );
+
+  /**
+   * Tự động nghỉ mượt 1.2 giây khi kết thúc Câu i rồi chuyển sang Câu i + 1 và phát tiếp
+   * (tạo trải nghiệm playlist bài giảng liền mạch thay vì phải bấm từng câu).
+   */
+  const scheduleAdvanceToNextSegment = useCallback(
+    (currentSegIndex: number) => {
+      if (!playingRef.current || isTransitioningRef.current) return;
+      const tl = timelineRef.current;
+      const curSeg = tl[currentSegIndex];
+      if (!curSeg) return;
+
+      const nextSeg = tl[currentSegIndex + 1];
+      if (!nextSeg) {
+        clearInterQuestionTransition();
+        const endMs = totalRef.current;
+        globalRef.current = endMs;
+        setGlobalMs(endMs);
+        setPlaying(false);
+        return;
+      }
+
+      // Giữ khung hình ở cuối câu hiện tại để học sinh nhìn trọn kết luận trong 1.2s nghỉ
+      const endOfCurrent = Math.max(curSeg.globalStartMs, curSeg.globalEndMs - 10);
+      globalRef.current = endOfCurrent;
+      setGlobalMs(endOfCurrent);
+
+      const a = audioRef.current;
+      if (a && !a.paused) {
+        try {
+          a.pause();
+        } catch {}
+      }
+
+      isTransitioningRef.current = true;
+      setTransitionTargetLabel(nextSeg.questionLesson?.questionLabel || nextSeg.title);
+
+      transitionTimerRef.current = setTimeout(() => {
+        transitionTimerRef.current = null;
+        isTransitioningRef.current = false;
+        setTransitionTargetLabel(null);
+        if (!playingRef.current) return;
+        seekToGlobalMs(nextSeg.globalStartMs);
+      }, INTER_QUESTION_PAUSE_MS);
+    },
+    [clearInterQuestionTransition, seekToGlobalMs]
   );
 
   /* ---- Deep-link nhảy thẳng tới initialQuestionNumber & đồng bộ timeline ---- */
@@ -3913,7 +4292,7 @@ export default function HomeworkVideoPlayer({
   }, []);
 
   const handleAudioTimeUpdate = useCallback(() => {
-    if (!playingRef.current || draggingRef.current) return;
+    if (!playingRef.current || draggingRef.current || isTransitioningRef.current) return;
     const a = audioRef.current;
     if (!a || a.seeking || a.ended) return;
 
@@ -3935,22 +4314,8 @@ export default function HomeworkVideoPlayer({
     if (!playingRef.current) return;
     const tl = timelineRef.current;
     const idx = findSegmentIndex(tl, globalRef.current);
-    const curSeg = tl[idx];
-    if (!curSeg) return;
-
-    const nextSeg = tl[idx + 1];
-    if (!nextSeg) {
-      const endMs = totalRef.current;
-      globalRef.current = endMs;
-      setGlobalMs(endMs);
-      setPlaying(false);
-      return;
-    }
-
-    const nextMs = nextSeg.globalStartMs;
-    globalRef.current = nextMs;
-    setGlobalMs(nextMs);
-  }, []);
+    scheduleAdvanceToNextSegment(idx);
+  }, [scheduleAdvanceToNextSegment]);
 
   const handleAudioError = useCallback(() => {
     const failedUrl = activeAudioSrcRef.current;
@@ -3970,14 +4335,15 @@ export default function HomeworkVideoPlayer({
       const dt = now - last;
       last = now;
 
-      if (draggingRef.current) {
+      if (draggingRef.current || isTransitioningRef.current) {
         raf = requestAnimationFrame(tick);
         return;
       }
 
       const tl = timelineRef.current;
       const cur = globalRef.current;
-      const curSeg = tl[findSegmentIndex(tl, cur)];
+      const curIdx = findSegmentIndex(tl, cur);
+      const curSeg = tl[curIdx];
       const segAudioUrl = curSeg?.questionLesson?.audioUrl;
       const a = audioRef.current;
 
@@ -4004,6 +4370,19 @@ export default function HomeworkVideoPlayer({
       }
 
       let next = cur + dt * rateRef.current;
+      if (curSeg && next >= curSeg.globalEndMs) {
+        if (tl[curIdx + 1]) {
+          scheduleAdvanceToNextSegment(curIdx);
+          raf = requestAnimationFrame(tick);
+          return;
+        }
+        next = totalRef.current;
+        globalRef.current = next;
+        setGlobalMs(next);
+        setPlaying(false);
+        return;
+      }
+
       if (next >= totalRef.current) {
         next = totalRef.current;
         globalRef.current = next;
@@ -4019,7 +4398,7 @@ export default function HomeworkVideoPlayer({
 
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [playing, isAudioUsable]);
+  }, [playing, isAudioUsable, scheduleAdvanceToNextSegment]);
 
   /* ---- Đồng bộ nguồn <audio> khi chuyển sang câu khác ---- */
   const segId = seg?.id;
@@ -4064,18 +4443,21 @@ export default function HomeworkVideoPlayer({
 
   /* ---- Đồng bộ play / pause / tốc độ / âm lượng mà không reset currentTime ---- */
   useEffect(() => {
+    if (!playing) {
+      clearInterQuestionTransition();
+    }
     const a = audioRef.current;
     if (!a) return;
     a.playbackRate = rate;
     a.muted = !voiceOn;
-    if (isAudioUsable(audioUrl) && playing) {
+    if (isAudioUsable(audioUrl) && playing && !isTransitioningRef.current) {
       a.play().catch((err) => {
         if (err && err.name === "NotAllowedError") setPlaying(false);
       });
     } else {
       a.pause();
     }
-  }, [playing, rate, voiceOn, audioUrl, isAudioUsable]);
+  }, [playing, rate, voiceOn, audioUrl, isAudioUsable, clearInterQuestionTransition]);
 
   /* ---- Preload MP3 của câu kế tiếp khi đạt 70% thời lượng câu hiện tại ---- */
   useEffect(() => {
@@ -4153,6 +4535,7 @@ export default function HomeworkVideoPlayer({
   };
 
   const togglePlay = useCallback(() => {
+    if (totalRef.current <= 0) return;
     if (!playingRef.current && globalRef.current >= totalRef.current - 50) {
       playingRef.current = true;
       seekToGlobalMs(0);
@@ -4168,6 +4551,7 @@ export default function HomeworkVideoPlayer({
   /* ---- Phím tắt bàn phím toàn cục: Space (Play/Pause), ArrowLeft/Right (-/+5s) ---- */
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (totalRef.current <= 0) return;
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       if (target) {
@@ -4624,14 +5008,17 @@ export default function HomeworkVideoPlayer({
             >
               <TopQuestionVisual
                 lesson={lesson}
+                sanitizedCustomSvg={sanitizedCustomSvg}
                 mathScene={mathScene}
                 resolvedImageUrl={resolvedImageUrl}
                 stepIdx={stepIdx}
                 hasStarted={hasStarted}
                 showAll={showAllSolution}
                 highlightIds={highlightIds}
+                highlightParts={activeHighlightParts}
                 highlightLabels={activeHighlightLabels}
                 diagramNote={currentStep?.diagramNote}
+                caption={lessonCaption}
                 isFullscreen={isFullscreen}
                 mediaMap={mediaMap}
               />
@@ -4641,6 +5028,26 @@ export default function HomeworkVideoPlayer({
       </div>
     );
   };
+
+  if (baseLessons.length === 0) {
+    return (
+      <div
+        ref={rootRef}
+        aria-label={"Bảng giảng AI: " + examTitle}
+        className="w-full bg-white border border-slate-200/90 rounded-xl overflow-hidden"
+      >
+        <TctBrandBanner items={[]} onSelect={() => undefined} />
+        <div className="px-6 py-12 text-center space-y-2 bg-[#F8FAFC]">
+          <p className="text-sm font-semibold text-slate-800">
+            Chưa có bài giảng bảng trắng AI
+          </p>
+          <p className="text-xs text-slate-500 max-w-lg mx-auto leading-relaxed">
+            Đề thi này chưa có video chữa bài AI. Bạn có thể xem tài liệu PDF hoặc video YouTube bên cạnh.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -4907,7 +5314,9 @@ export default function HomeworkVideoPlayer({
               </span>
               {lesson && (
                 <span className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-[10px] font-semibold text-[#1D4ED8]">
-                  {"Đang phát: " + lesson.questionLabel}
+                  {transitionTargetLabel
+                    ? "Chuyển sang " + transitionTargetLabel + "..."
+                    : "Đang phát: " + lesson.questionLabel}
                 </span>
               )}
               <span className="hidden sm:inline text-[10.5px] text-slate-400">
