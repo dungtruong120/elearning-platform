@@ -276,10 +276,38 @@ function resolveMediaMapFromSource(source: any): Record<string, string> {
   return merged;
 }
 
+function extractOptionsForLessonFallback(q: any): { key: string; textHtml: string }[] | undefined {
+  const raw = q?.options ?? q?.choices ?? q?.answers;
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const letters = ["A", "B", "C", "D", "E", "F"];
+  const list = raw
+    .map((opt: any, idx: number) => {
+      if (typeof opt === "string") {
+        return { key: letters[idx] || String(idx + 1), textHtml: opt };
+      }
+      if (opt && typeof opt === "object") {
+        const key = String(opt.key ?? opt.label ?? opt.id ?? letters[idx] ?? idx + 1).trim();
+        const textHtml = String(
+          opt.textHtml ?? opt.text_html ?? opt.content ?? opt.text ?? opt.html ?? ""
+        ).trim();
+        return textHtml ? { key, textHtml } : null;
+      }
+      return null;
+    })
+    .filter((x): x is { key: string; textHtml: string } => Boolean(x));
+  return list.length > 0 ? list : undefined;
+}
+
 function resolveAiLessonsFromSource(source: any): AiQuestionLesson[] | undefined {
   if (!source || typeof source !== "object") return undefined;
 
   const flatQuestions = extractFlatQuestionsFromSource(source);
+  const questionById = new Map<string, any>();
+  flatQuestions.forEach((q: any) => {
+    const id = String(q?.id ?? "").trim();
+    if (id && !questionById.has(id)) questionById.set(id, q);
+  });
+
   const extracted: { order: number; lesson: AiQuestionLesson }[] = [];
   const seenIds = new Set<string>();
 
@@ -293,44 +321,136 @@ function resolveAiLessonsFromSource(source: any): AiQuestionLesson[] | undefined
     if (!rawLesson || typeof rawLesson !== "object") return null;
     if (!Array.isArray(rawLesson.steps) || rawLesson.steps.length === 0) return null;
 
+    const qId = String(
+      rawLesson.questionId ?? rawLesson.question_id ?? questionObj?.id ?? fallbackId ?? `q-${fallbackNumber}`
+    ).trim();
+    const matchedQuestion = questionObj || questionById.get(qId);
+
     const qNum =
       Number(
         rawLesson.questionNumber ??
           rawLesson.question_number ??
-          questionObj?.questionNumber ??
-          questionObj?.question_number ??
-          questionObj?.number
+          rawLesson.orderIndex ??
+          rawLesson.order_index ??
+          matchedQuestion?.questionNumber ??
+          matchedQuestion?.question_number ??
+          matchedQuestion?.orderIndex ??
+          matchedQuestion?.order_index ??
+          matchedQuestion?.number
       ) || fallbackNumber;
 
-    const qId = String(
-      rawLesson.questionId ?? rawLesson.question_id ?? questionObj?.id ?? fallbackId ?? `q-${qNum}`
-    ).trim();
-
     const fallbackPrompt = String(
-      questionObj?.prompt_html ??
-        questionObj?.content ??
-        questionObj?.question_html ??
-        questionObj?.question ??
-        questionObj?.promptHtml ??
-        questionObj?.prompt ??
-        questionObj?.text ??
+      matchedQuestion?.prompt_html ??
+        matchedQuestion?.content ??
+        matchedQuestion?.question_html ??
+        matchedQuestion?.question ??
+        matchedQuestion?.promptHtml ??
+        matchedQuestion?.prompt ??
+        matchedQuestion?.text ??
         ""
     ).trim();
+
+    const fallbackOptions = extractOptionsForLessonFallback(matchedQuestion);
+    const fallbackCorrect = String(
+      matchedQuestion?.correctAnswer ??
+        matchedQuestion?.correct_answer ??
+        matchedQuestion?.answer ??
+        matchedQuestion?.correct ??
+        matchedQuestion?.key ??
+        ""
+    ).trim();
+    const fallbackImageUrl = String(
+      matchedQuestion?.imageUrl ?? matchedQuestion?.image_url ?? matchedQuestion?.image ?? ""
+    ).trim();
+
+    let cursor = 0;
+    const normalizedSteps = rawLesson.steps.map((st: any, sIdx: number) => {
+      const rawStart = Number(st?.startMs ?? st?.start_ms);
+      const rawEnd = Number(st?.endMs ?? st?.end_ms);
+      const startMs = Number.isFinite(rawStart) && rawStart >= 0 ? rawStart : cursor;
+      const endMs = Number.isFinite(rawEnd) && rawEnd > startMs ? rawEnd : startMs + 3500;
+      cursor = Math.max(cursor, endMs);
+
+      const boardLines = Array.isArray(st?.boardLines)
+        ? st.boardLines.map((l: unknown) => String(l ?? "").trim()).filter(Boolean)
+        : undefined;
+      const boardLatex =
+        typeof st?.boardLatex === "string" && st.boardLatex.trim()
+          ? st.boardLatex
+          : boardLines && boardLines.length > 0
+            ? boardLines.join("\n")
+            : "";
+      const boardTitle = String(st?.boardTitle ?? st?.title ?? "").trim() || undefined;
+      const highlightParts = Array.isArray(st?.highlightParts)
+        ? st.highlightParts.map((x: unknown) => String(x || "").trim()).filter(Boolean)
+        : undefined;
+      const highlightDiagramIds = Array.isArray(st?.highlightDiagramIds)
+        ? st.highlightDiagramIds
+        : highlightParts;
+
+      return {
+        ...st,
+        stepIndex: typeof st?.stepIndex === "number" ? st.stepIndex : sIdx,
+        startMs,
+        endMs,
+        title: st?.title ?? boardTitle,
+        boardTitle,
+        boardLines,
+        boardLatex,
+        speech: String(st?.speech ?? ""),
+        highlightParts,
+        highlightDiagramIds,
+        highlightLabels: Array.isArray(st?.highlightLabels) ? st.highlightLabels : undefined
+      };
+    });
+
+    const maxStepEnd = normalizedSteps.reduce(
+      (acc: number, st: any) => Math.max(acc, Number(st?.endMs) || 0),
+      0
+    );
+    const totalDurationMs =
+      Number(rawLesson.totalDurationMs ?? rawLesson.total_duration_ms ?? rawLesson.durationMs) ||
+      Math.max(3000, maxStepEnd);
+
+    const existingDiagram = rawLesson.diagram;
+    const resolvedDiagram = existingDiagram
+      ? existingDiagram
+      : fallbackImageUrl
+        ? {
+            type: "image_overlay",
+            baseImageUrl: fallbackImageUrl,
+            elements: [],
+            ...(rawLesson.mathScene ? { mathScene: rawLesson.mathScene } : {})
+          }
+        : undefined;
 
     return {
       ...rawLesson,
       questionId: qId,
       questionNumber: qNum,
+      orderIndex: Number(rawLesson.orderIndex) || qNum,
       questionLabel: String(
         rawLesson.questionLabel || rawLesson.question_label || `Câu ${qNum}`
       ).trim(),
       promptHtml: String(rawLesson.promptHtml || rawLesson.prompt_html || fallbackPrompt),
-      totalDurationMs:
-        Number(rawLesson.totalDurationMs ?? rawLesson.total_duration_ms) ||
-        Math.max(
-          3000,
-          ...rawLesson.steps.map((st: any) => Number(st?.endMs ?? st?.end_ms) || 0)
-        )
+      options:
+        Array.isArray(rawLesson.options) && rawLesson.options.length > 0
+          ? rawLesson.options
+          : fallbackOptions,
+      correctAnswer: String(rawLesson.correctAnswer || fallbackCorrect).trim() || undefined,
+      durationMs: totalDurationMs,
+      totalDurationMs,
+      customSvg:
+        typeof rawLesson.customSvg === "string" && rawLesson.customSvg.trim()
+          ? rawLesson.customSvg.trim()
+          : undefined,
+      mathScene: rawLesson.mathScene ?? existingDiagram?.mathScene,
+      caption:
+        typeof rawLesson.caption === "string" && rawLesson.caption.trim()
+          ? rawLesson.caption.trim()
+          : undefined,
+      diagram: resolvedDiagram,
+      steps: normalizedSteps
     } as AiQuestionLesson;
   };
 
@@ -355,7 +475,12 @@ function resolveAiLessonsFromSource(source: any): AiQuestionLesson[] | undefined
     return extracted.map((x) => x.lesson);
   }
 
-  const parsedTop = safeParseJson<any>(source?.aiLessons ?? source?.ai_lessons);
+  const parsedTop = safeParseJson<any>(
+    source?.aiLessons ??
+      source?.ai_lessons ??
+      source?.lessonPack?.lessons ??
+      source?.lesson_pack?.lessons
+  );
   if (Array.isArray(parsedTop) && parsedTop.length > 0) {
     const list: AiQuestionLesson[] = [];
     parsedTop.forEach((item, idx) => {
@@ -789,9 +914,8 @@ export function LessonWorkspaceView({
     [aiLessonBundles, activeAiBundleKey]
   );
 
-  const realAiLessons = activeAiBundle?.lessons;
-  const hasRealAiLessons = Boolean(realAiLessons && realAiLessons.length > 0);
-  const isUsingDemoAiLessons = !hasRealAiLessons;
+  const realAiLessons = activeAiBundle?.lessons ?? [];
+  const hasRealAiLessons = realAiLessons.length > 0;
   const totalRealAiQuestions = useMemo(
     () => aiLessonBundles.reduce((sum, b) => sum + b.lessons.length, 0),
     [aiLessonBundles]
@@ -1459,7 +1583,7 @@ export function LessonWorkspaceView({
                         : "bg-slate-100 text-slate-600"
                   }`}
                 >
-                  {hasRealAiLessons ? `${totalRealAiQuestions} câu` : "Mẫu"}
+                  {totalRealAiQuestions > 0 ? `${totalRealAiQuestions} câu` : "0 câu"}
                 </span>
               </button>
 
@@ -1488,84 +1612,107 @@ export function LessonWorkspaceView({
 
             {/* NỘI DUNG KHUNG TRÌNH PHÁT CHÍNH (FULL-WIDTH THEATER MODE) */}
             {videoTab === "ai_board" ? (
-              <div className="w-full space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  {aiLessonBundles.length > 1 ? (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {aiLessonBundles.map((bundle) => {
-                        const isActive = bundle.key === activeAiBundle?.key;
-                        return (
+              hasRealAiLessons ? (
+                <div className="w-full space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {aiLessonBundles.length > 1 ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {aiLessonBundles.map((bundle) => {
+                          const isActive = bundle.key === activeAiBundle?.key;
+                          return (
+                            <button
+                              key={bundle.key}
+                              type="button"
+                              onClick={() => setActiveAiBundleKey(bundle.key)}
+                              className={`px-2.5 py-1 rounded-lg border text-xs font-semibold transition cursor-pointer ${
+                                isActive
+                                  ? "bg-[#1D4ED8] text-white border-[#1D4ED8]"
+                                  : "bg-white text-slate-700 border-slate-200/90 hover:bg-[#F8FAFC]"
+                              }`}
+                            >
+                              {bundle.title} ({bundle.lessons.length} câu)
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div />
+                    )}
+
+                    <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-blue-50 border border-blue-200 text-[11px] font-semibold text-[#1D4ED8]">
+                      {"Bài giảng AI: " + realAiLessons.length + " câu"}
+                    </span>
+                  </div>
+
+                  <div className="w-full min-h-[480px] xl:min-h-[540px]">
+                    <HomeworkVideoPlayer
+                      examTitle={activeAiBundle?.title || lesson?.title || "Bài giảng AI"}
+                      lessons={realAiLessons}
+                      wrongQuestionNumbers={activeAiWrongNumbers}
+                      mediaMap={activeAiMediaMap}
+                      initialQuestionNumber={targetAiQuestionNumber ?? undefined}
+                      jumpSignal={playerJumpKey}
+                    />
+                  </div>
+
+                  {wrongQuestionsWithAi.length > 0 && (
+                    <div className="bg-white p-4 rounded-xl border border-slate-200/90 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                          {"Chữa nhanh các câu bạn làm sai (" + wrongQuestionsWithAi.length + " câu)"}
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          Bấm vào câu để nhảy thẳng đến lời giảng
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {wrongQuestionsWithAi.map((qLesson) => (
                           <button
-                            key={bundle.key}
+                            key={qLesson.questionId}
                             type="button"
-                            onClick={() => setActiveAiBundleKey(bundle.key)}
-                            className={`px-2.5 py-1 rounded-lg border text-xs font-semibold transition cursor-pointer ${
-                              isActive
+                            onClick={() => handleWatchAiQuestion(qLesson.questionNumber)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition cursor-pointer ${
+                              targetAiQuestionNumber === qLesson.questionNumber
                                 ? "bg-[#1D4ED8] text-white border-[#1D4ED8]"
-                                : "bg-white text-slate-700 border-slate-200/90 hover:bg-[#F8FAFC]"
+                                : "bg-[#F8FAFC] hover:bg-blue-50 text-slate-700 hover:text-[#1D4ED8] border-slate-200/90"
                             }`}
                           >
-                            {bundle.title} ({bundle.lessons.length} câu)
+                            <Play className="w-3 h-3 fill-current" />
+                            <span>{qLesson.questionLabel}</span>
                           </button>
-                        );
-                      })}
+                        ))}
+                      </div>
                     </div>
-                  ) : (
-                    <div />
-                  )}
-
-                  {isUsingDemoAiLessons ? (
-                    <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-white border border-slate-200/90 text-[11px] font-medium text-slate-600">
-                      Bản xem thử minh họa (3 câu Toán 12 mẫu)
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-blue-50 border border-blue-200 text-[11px] font-semibold text-[#1D4ED8]">
-                      {"Bài giảng AI: " + (realAiLessons?.length ?? 0) + " câu"}
-                    </span>
                   )}
                 </div>
-
-                <div className="w-full min-h-[480px] xl:min-h-[540px]">
-                  <HomeworkVideoPlayer
-                    examTitle={activeAiBundle?.title || lesson?.title || "Bài giảng AI"}
-                    lessons={hasRealAiLessons ? realAiLessons : undefined}
-                    wrongQuestionNumbers={activeAiWrongNumbers}
-                    mediaMap={activeAiMediaMap}
-                    initialQuestionNumber={targetAiQuestionNumber ?? undefined}
-                    jumpSignal={playerJumpKey}
-                  />
-                </div>
-
-                {wrongQuestionsWithAi.length > 0 && (
-                  <div className="bg-white p-4 rounded-xl border border-slate-200/90 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold uppercase tracking-wider text-slate-800">
-                        {"Chữa nhanh các câu bạn làm sai (" + wrongQuestionsWithAi.length + " câu)"}
-                      </span>
-                      <span className="text-[11px] text-slate-500">
-                        Bấm vào câu để nhảy thẳng đến lời giảng
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {wrongQuestionsWithAi.map((qLesson) => (
-                        <button
-                          key={qLesson.questionId}
-                          type="button"
-                          onClick={() => handleWatchAiQuestion(qLesson.questionNumber)}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition cursor-pointer ${
-                            targetAiQuestionNumber === qLesson.questionNumber
-                              ? "bg-[#1D4ED8] text-white border-[#1D4ED8]"
-                              : "bg-[#F8FAFC] hover:bg-blue-50 text-slate-700 hover:text-[#1D4ED8] border-slate-200/90"
-                          }`}
-                        >
-                          <Play className="w-3 h-3 fill-current" />
-                          <span>{qLesson.questionLabel}</span>
-                        </button>
-                      ))}
-                    </div>
+              ) : (
+                <div className="bg-white border border-slate-200/90 rounded-xl py-10 px-6 flex flex-col sm:flex-row items-center gap-4 text-center sm:text-left">
+                  <div className="w-11 h-11 rounded-xl bg-[#F8FAFC] border border-slate-200/90 text-[#1D4ED8] flex items-center justify-center shrink-0">
+                    <PenTool className="w-5 h-5" />
                   </div>
-                )}
-              </div>
+                  <div className="min-w-0 flex-1">
+                    <h3 className="font-semibold text-sm text-slate-800">
+                      Chưa có bài giảng bảng trắng AI
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                      Đề thi này chưa có video chữa bài AI. Bạn có thể xem tài liệu PDF hoặc video YouTube bên cạnh.
+                    </p>
+                  </div>
+                  {(lectureVideos.length > 0 || homeworkSolutionVideos.length > 0) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleSelectVideoTab(
+                          lectureVideos.length > 0 ? "lecture" : "homework_solution"
+                        )
+                      }
+                      className="px-3.5 py-2 rounded-lg bg-[#1D4ED8] hover:bg-blue-800 text-white text-xs font-semibold transition cursor-pointer shrink-0"
+                    >
+                      {lectureVideos.length > 0 ? "Xem video bài giảng" : "Xem video chữa BTVN"}
+                    </button>
+                  )}
+                </div>
+              )
             ) : currentEmbedUrl ? (
               <div className="space-y-2">
                 <div className="aspect-video max-h-[600px] w-full mx-auto bg-black rounded-xl overflow-hidden border border-slate-200/90">
@@ -1614,13 +1761,15 @@ export function LessonWorkspaceView({
                       : "Video chữa chi tiết BTVN sẽ hiển thị tại đây ngay khi giáo viên đăng tải."}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleSelectVideoTab("ai_board")}
-                  className="px-3.5 py-2 rounded-lg bg-[#1D4ED8] hover:bg-blue-800 text-white text-xs font-semibold transition cursor-pointer shrink-0"
-                >
-                  Mở Bảng giảng AI
-                </button>
+                {hasRealAiLessons && (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectVideoTab("ai_board")}
+                    className="px-3.5 py-2 rounded-lg bg-[#1D4ED8] hover:bg-blue-800 text-white text-xs font-semibold transition cursor-pointer shrink-0"
+                  >
+                    Mở Bảng giảng AI
+                  </button>
+                )}
               </div>
             )}
 
