@@ -1255,6 +1255,8 @@ const ALLOWED_MATH_FUNCS = new Set([
   "sqrt",
   "abs",
   "log",
+  "log10",
+  "log2",
   "exp",
   "pow",
   "cbrt"
@@ -1513,7 +1515,12 @@ function normalizeMathScene(
       const normKey = label.toLowerCase();
       if (seenLabels.has(normKey)) continue;
 
-      const box = Array.isArray(v.box2d) ? v.box2d.map((n) => Number(n)) : [];
+      const rawBox = Array.isArray(v.box2d)
+        ? v.box2d
+        : Array.isArray(v.box_2d)
+          ? v.box_2d
+          : [];
+      const box = rawBox.map((n) => Number(n));
       if (box.length !== 4 || box.some((n) => !Number.isFinite(n))) continue;
 
       const ymin = Math.min(1000, Math.max(0, Math.min(box[0], box[2])));
