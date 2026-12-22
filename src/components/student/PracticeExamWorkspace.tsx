@@ -22,6 +22,7 @@ import { PaperScanModal } from "@/components/student/paper/PaperScanModal";
 import { PaperReviewView } from "@/components/student/paper/PaperReviewView";
 import HomeworkVideoPlayer from "@/components/student/HomeworkVideoPlayer";
 import type { AiQuestionLesson } from "@/types/ai-lesson";
+import { supabase } from "@/lib/supabaseClient";
 import {
   openPrintableDynamicAnswerSheet,
   formatStudentAutoSBD,
@@ -282,6 +283,31 @@ export default function PracticeExamWorkspace({
   onReviewAttempt
 }: PracticeExamWorkspaceProps) {
   const [localAttempts, setLocalAttempts] = useState<any[]>(attempts);
+  const [hydratedExam, setHydratedExam] = useState<any>(exam);
+
+  useEffect(() => {
+    let cancelled = false;
+    setHydratedExam(exam);
+
+    const examId = String(exam?.id || "").trim();
+    const existingAi = resolveAiLessons(exam);
+    if (!examId || (existingAi && existingAi.length > 0)) return;
+
+    supabase
+      .from("practice_exams")
+      .select("id, title, data, media_map, duration_minutes")
+      .eq("id", examId)
+      .maybeSingle()
+      .then(({ data: row }) => {
+        if (!cancelled && row) {
+          setHydratedExam((prev: any) => ({ ...prev, ...row }));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [exam]);
   const [isPaperScanModalOpen, setIsPaperScanModalOpen] = useState<boolean>(false);
   const [paperReviewAttempt, setPaperReviewAttempt] = useState<ExamAttempt | null>(null);
 
@@ -323,16 +349,16 @@ export default function PracticeExamWorkspace({
     return best;
   }, [sortedAttempts]);
 
-  const wrongQuestionNumbers = useMemo(
-    () => computeWrongQuestionNumbers(exam, bestAttempt),
-    [exam, bestAttempt]
+const wrongQuestionNumbers = useMemo(
+    () => computeWrongQuestionNumbers(hydratedExam, bestAttempt),
+    [hydratedExam, bestAttempt]
   );
 
-  const aiLessons = useMemo(() => resolveAiLessons(exam), [exam]);
+  const aiLessons = useMemo(() => resolveAiLessons(hydratedExam), [hydratedExam]);
   const isUsingDemoAiLessons = !aiLessons || aiLessons.length === 0;
   const mediaMap = useMemo<Record<string, string>>(
-    () => (exam?.media_map || exam?.mediaMap || {}) as Record<string, string>,
-    [exam]
+    () => (hydratedExam?.media_map || hydratedExam?.mediaMap || {}) as Record<string, string>,
+    [hydratedExam]
   );
 
   const wrongQuestionsWithAi = useMemo(() => {
