@@ -44,6 +44,12 @@ import {
 import katex from "katex";
 import JSZip from "jszip";
 import { QuestionType, QuestionOption, ParsedQuestion, ExamSection, ExamSettings } from "@/types";
+import {
+  parseMathTypeOleToLatex,
+  parseMathTypeWmfToLatex,
+  convertOmmlToLatex,
+  isCleanLatex
+} from "@/lib/mtef-to-latex";
 
 export const PRACTICE_CATEGORIES = [
   "ĐGNL HSA (ĐHQGHN)",
@@ -154,421 +160,8 @@ export interface ExtendedExamSection extends ExamSection {
 }
 
 // ============================================================================
-// 1. ENGINE DỊCH MATHTYPE & OMML SANG LATEX CHUẨN XÁC
+// 1. HẬU XỬ LÝ CÔNG THỨC MATHTYPE / OMML (DÙNG PARSER TỪ @/lib/mtef-to-latex)
 // ============================================================================
-
-function isCleanLatex(latex: string): boolean {
-  if (!latex || typeof latex !== "string") return false;
-  const trimmed = latex.trim();
-  if (trimmed.length < 1) return false;
-
-  if (
-    trimmed === "()" ||
-    trimmed === "[]" ||
-    trimmed === "{}" ||
-    trimmed === "\\left(\\right)" ||
-    trimmed === "$$"
-  ) {
-    return false;
-  }
-
-  if (
-    /MathType|DSMT|WinAllBasic|Courier|MTExtra|CompObj|OleObject|Times New Roman|Symbol|Word\.Document/i.test(
-      trimmed
-    )
-  ) {
-    return false;
-  }
-
-  for (let i = 0; i < trimmed.length; i++) {
-    const code = trimmed.charCodeAt(i);
-    if (
-      (code >= 0x4e00 && code <= 0x9fff) ||
-      (code >= 0x3400 && code <= 0x4dbf) ||
-      (code >= 0x3040 && code <= 0x30ff) ||
-      (code >= 0xac00 && code <= 0xd7af)
-    ) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
-function convertOmmlToLatex(node: Node): string {
-  if (node.nodeType === Node.TEXT_NODE) return node.textContent || "";
-  const el = node as Element;
-  const name = el.localName || el.nodeName?.split(":").pop() || "";
-
-  if (name === "t") return el.textContent || "";
-
-  if (name === "f") {
-    const num = Array.from(el.childNodes).find((n: any) =>
-      (n.localName || n.nodeName || "").includes("num")
-    ) as any;
-    const den = Array.from(el.childNodes).find((n: any) =>
-      (n.localName || n.nodeName || "").includes("den")
-    ) as any;
-    return (
-      "\\frac{" +
-      (num ? convertOmmlToLatex(num) : "") +
-      "}{" +
-      (den ? convertOmmlToLatex(den) : "") +
-      "}"
-    );
-  }
-
-  if (name === "sSup") {
-    const e = Array.from(el.childNodes).find(
-      (n: any) => (n.localName || n.nodeName || "") === "e"
-    ) as any;
-    const sup = Array.from(el.childNodes).find(
-      (n: any) => (n.localName || n.nodeName || "") === "sup"
-    ) as any;
-    return (
-      "{" +
-      (e ? convertOmmlToLatex(e) : "") +
-      "}^{" +
-      (sup ? convertOmmlToLatex(sup) : "") +
-      "}"
-    );
-  }
-
-  if (name === "sSub") {
-    const e = Array.from(el.childNodes).find(
-      (n: any) => (n.localName || n.nodeName || "") === "e"
-    ) as any;
-    const sub = Array.from(el.childNodes).find(
-      (n: any) => (n.localName || n.nodeName || "") === "sub"
-    ) as any;
-    return (
-      "{" +
-      (e ? convertOmmlToLatex(e) : "") +
-      "}_{" +
-      (sub ? convertOmmlToLatex(sub) : "") +
-      "}"
-    );
-  }
-
-  if (name === "sSubSup") {
-    const e = Array.from(el.childNodes).find(
-      (n: any) => (n.localName || n.nodeName || "") === "e"
-    ) as any;
-    const sub = Array.from(el.childNodes).find(
-      (n: any) => (n.localName || n.nodeName || "") === "sub"
-    ) as any;
-    const sup = Array.from(el.childNodes).find(
-      (n: any) => (n.localName || n.nodeName || "") === "sup"
-    ) as any;
-    return (
-      "{" +
-      (e ? convertOmmlToLatex(e) : "") +
-      "}_{" +
-      (sub ? convertOmmlToLatex(sub) : "") +
-      "}^{" +
-      (sup ? convertOmmlToLatex(sup) : "") +
-      "}"
-    );
-  }
-
-  if (name === "d") {
-    const e = Array.from(el.childNodes).find(
-      (n: any) => (n.localName || n.nodeName || "") === "e"
-    ) as any;
-    const inner = e ? convertOmmlToLatex(e).trim() : "";
-    if (!inner) return "";
-    return "\\left(" + inner + "\\right)";
-  }
-
-  if (name === "rad") {
-    const degNode = Array.from(el.childNodes).find((n: any) =>
-      (n.localName || n.nodeName || "").includes("deg")
-    ) as any;
-    const eNode = Array.from(el.childNodes).find(
-      (n: any) => (n.localName || n.nodeName || "") === "e"
-    ) as any;
-
-    const degStr = degNode ? convertOmmlToLatex(degNode).trim() : "";
-    const eStr = eNode ? convertOmmlToLatex(eNode).trim() : "";
-
-    if (degStr && degStr !== "") {
-      return "\\sqrt[" + degStr + "]{" + eStr + "}";
-    }
-    return "\\sqrt{" + (eStr || "") + "}";
-  }
-
-  if (name === "acc") {
-    const e = Array.from(el.childNodes).find(
-      (n: any) => (n.localName || n.nodeName || "") === "e"
-    ) as any;
-    const inner = e ? convertOmmlToLatex(e).trim() : "";
-    return "\\vec{" + inner + "}";
-  }
-
-  if (name === "bar") {
-    const e = Array.from(el.childNodes).find(
-      (n: any) => (n.localName || n.nodeName || "") === "e"
-    ) as any;
-    return "\\overline{" + (e ? convertOmmlToLatex(e) : "") + "}";
-  }
-
-  let str = "";
-  for (let i = 0; i < el.childNodes.length; i++) {
-    str += convertOmmlToLatex(el.childNodes[i]);
-  }
-  return str;
-}
-
-class MTEFStreamReader {
-  private data: Uint8Array;
-  public pos: number = 0;
-  constructor(data: Uint8Array) {
-    this.data = data;
-  }
-  readByte(): number {
-    return this.pos < this.data.length ? this.data[this.pos++] : 0;
-  }
-  readUint16(): number {
-    if (this.pos + 1 < this.data.length) {
-      const val = this.data[this.pos] | (this.data[this.pos + 1] << 8);
-      this.pos += 2;
-      return val;
-    }
-    return 0;
-  }
-  hasMore(): boolean {
-    return this.pos < this.data.length;
-  }
-}
-
-const SYMBOL_MAP: Record<number, string> = {
-  0x03b1: "\\alpha",
-  0x03b2: "\\beta",
-  0x03b3: "\\gamma",
-  0x03b4: "\\delta",
-  0x03c0: "\\pi",
-  0x03b8: "\\theta",
-  0x03bb: "\\lambda",
-  0x03bc: "\\mu",
-  0x03c3: "\\sigma",
-  0x03c9: "\\omega",
-  0x0394: "\\Delta",
-  0x03a9: "\\Omega",
-  0x00b1: "\\pm ",
-  0x00d7: "\\times ",
-  0x00f7: "\\div ",
-  0x2264: "\\le ",
-  0x2265: "\\ge ",
-  0x2260: "\\ne ",
-  0x221e: "+\\infty ",
-  0x2208: "\\in ",
-  0x2192: "\\to ",
-  0x21d2: "\\Rightarrow ",
-  0x2248: "\\approx ",
-  0x2205: "\\emptyset ",
-  0x2229: "\\cap ",
-  0x222a: "\\cup ",
-  0x2212: "-",
-  0x2013: "-",
-  0x2014: "-",
-  0x003e: ">",
-  0x003c: "<",
-  0x003b: "; ",
-  0x002c: ", ",
-  0x2225: "\\parallel ",
-  0x22a5: "\\perp ",
-  0x2220: "\\angle ",
-  0x00b0: "^\\circ ",
-  0x2216: "\\setminus "
-};
-
-function decodeMtefToLatex(uint8: Uint8Array): string {
-  const minBytes = 16;
-  if (!uint8 || uint8.length < minBytes) return "";
-  let start = -1;
-
-  const searchBoundary = uint8.length - 12;
-  for (let i = 0; i < searchBoundary; i++) {
-    if (
-      (uint8[i] === 2 || uint8[i] === 3 || uint8[i] === 5) &&
-      (uint8[i + 1] === 0 || uint8[i + 1] === 1) &&
-      (uint8[i + 2] === 0 || uint8[i + 2] === 1) &&
-      uint8[i + 3] >= 1 &&
-      uint8[i + 3] <= 15
-    ) {
-      start = i;
-      break;
-    }
-  }
-
-  if (start === -1) {
-    const deepBoundary = uint8.length - 24;
-    for (let i = 0; i < deepBoundary; i++) {
-      if (uint8[i] === 0x1c && uint8[i + 1] === 0x00) {
-        for (let j = i; j < Math.min(uint8.length - 6, i + 64); j++) {
-          if (uint8[j] === 2 || uint8[j] === 3 || uint8[j] === 5) {
-            start = j;
-            break;
-          }
-        }
-        if (start !== -1) break;
-      }
-    }
-  }
-
-  if (start === -1) return "";
-
-  const version = uint8[start];
-  let offset = start + 5;
-  while (offset < uint8.length && uint8[offset] !== 0) {
-    offset++;
-  }
-  if (offset < uint8.length && uint8[offset] === 0) {
-    offset += 2;
-  }
-
-  const reader = new MTEFStreamReader(uint8.subarray(offset));
-
-  const parseLine = (): string => {
-    const res: string[] = [];
-    reader.readByte();
-
-    while (reader.hasMore()) {
-      const tag = reader.readByte();
-      if (tag === 0) break;
-      const recType = tag & 0x0f;
-      const opts = version >= 5 ? reader.readByte() : tag >> 4;
-
-      if (recType === 1) {
-        if (opts & 0x08) {
-          reader.readByte();
-          reader.readByte();
-        }
-        if (opts & 0x04) {
-          reader.readByte();
-        }
-        res.push(parseLine());
-      } else if (recType === 2) {
-        if (opts & 0x08) {
-          reader.readByte();
-          reader.readByte();
-        }
-        reader.readByte();
-        let chCode = 0;
-        if (version >= 5) {
-          chCode = reader.readUint16();
-        } else {
-          chCode = opts & 0x01 ? reader.readUint16() : reader.readByte();
-        }
-
-        if (opts & 0x02) {
-          const emb = reader.readByte();
-          if (emb === 5 || emb === 4) res.push("'");
-          else if (emb === 6) res.push("''");
-        }
-        if (SYMBOL_MAP[chCode]) {
-          res.push(SYMBOL_MAP[chCode]);
-        } else if (chCode >= 32 && chCode <= 126) {
-          res.push(String.fromCharCode(chCode));
-        } else if (chCode === 0xba) {
-          res.push("\\equiv ");
-        } else if (chCode >= 0x0370 && chCode <= 0x03ff) {
-          res.push(String.fromCharCode(chCode));
-        } else if (chCode >= 0x2000 && chCode <= 0x22ff) {
-          res.push(String.fromCharCode(chCode));
-        }
-      } else if (recType === 3) {
-        if (opts & 0x08) {
-          reader.readByte();
-          reader.readByte();
-        }
-        const selector = reader.readByte();
-        const variation = version >= 5 ? reader.readUint16() : reader.readByte();
-
-        if (selector === 0 || selector === 1) {
-          const inner = parseLine().trim();
-          if (inner) res.push("\\left(" + inner + "\\right)");
-        } else if (selector === 2) {
-          const inner = parseLine().trim();
-          if (inner) res.push("\\left\\{" + inner + "\\right\\}");
-        } else if (selector === 3) {
-          const inner = parseLine().trim();
-          if (inner) res.push("\\left[" + inner + "\\right]");
-        } else if (selector === 4) {
-          const inner = parseLine().trim();
-          if (inner) res.push("\\left|" + inner + "\\right|");
-        } else if (selector === 10 || selector === 13) {
-          if (variation === 1) {
-            const deg = parseLine();
-            const rad = parseLine();
-            res.push("\\sqrt[" + deg + "]{" + (rad || "") + "}");
-          } else {
-            const rad = parseLine();
-            res.push("\\sqrt{" + (rad || "") + "}");
-          }
-        } else if (selector === 11 || selector === 14) {
-          const num = parseLine();
-          const den = parseLine();
-          res.push("\\frac{" + num + "}{" + den + "}");
-        } else if (selector === 15 || selector === 27 || selector === 28 || selector === 29) {
-          if (variation === 0 || selector === 28) {
-            const sup = parseLine();
-            res.push("^{" + sup + "}");
-          } else if (variation === 1 || selector === 27) {
-            const sub = parseLine();
-            res.push("_{" + sub + "}");
-          } else {
-            const sub = parseLine();
-            const sup = parseLine();
-            res.push("_{" + sub + "}^{" + sup + "}");
-          }
-        } else if (selector === 19) {
-          const body = parseLine().trim();
-          res.push("\\vec{" + body + "}");
-        } else if (selector === 15) {
-          const body = parseLine();
-          res.push("\\int " + body);
-        } else if (selector === 16) {
-          const body = parseLine();
-          res.push("\\sum " + body);
-        } else {
-          const inner = parseLine();
-          if (inner) res.push(inner);
-        }
-      } else if (recType === 4) {
-        const lines: string[] = [];
-        while (reader.hasMore()) {
-          const t = reader.readByte();
-          if (t === 0) break;
-          if ((t & 0x0f) === 1) lines.push(parseLine());
-        }
-        res.push(lines.join(" "));
-      } else if (recType === 6) {
-        const embType = reader.readByte();
-        if (embType === 5 || embType === 4) res.push("'");
-        else if (embType === 6) res.push("''");
-      }
-    }
-    return res.join("");
-  };
-
-  try {
-    let raw = parseLine().trim();
-    raw = raw.replace(/\\left\(\s*\\right\)|\(\s*\)|\\langle\s*\(\)\s*/g, "").trim();
-    if (raw) {
-      raw = raw.replace(/--/g, "-").replace(/\+-/g, "-");
-      return "$" + raw + "$";
-    }
-  } catch (e) {}
-
-  return "";
-}
-
-function parseMathTypeBinary(uint8: Uint8Array): string {
-  const latex = decodeMtefToLatex(uint8);
-  if (latex && isCleanLatex(latex)) return latex;
-  return "";
-}
 
 export function repairMathTypeGlitch(raw: string): string {
   if (!raw) return "";
@@ -623,7 +216,11 @@ export async function compressBase64Image(
   if (typeof window === "undefined" || !dataUrl || !dataUrl.startsWith("data:image/")) {
     return dataUrl;
   }
-  if (dataUrl.startsWith("data:image/svg")) {
+  if (
+    dataUrl.startsWith("data:image/svg") ||
+    dataUrl.startsWith("data:image/x-wmf") ||
+    dataUrl.startsWith("data:image/x-emf")
+  ) {
     return dataUrl;
   }
 
@@ -665,6 +262,33 @@ export async function compressBase64Image(
   });
 }
 
+function normalizeDocxZipTarget(rawTarget: string): string {
+  const cleaned = String(rawTarget || "")
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\/+/, "")
+    .replace(/^(?:\.\.\/)+/, "")
+    .replace(/^\.\//, "");
+  return cleaned.startsWith("word/") ? cleaned : "word/" + cleaned;
+}
+
+function getRelIdFromElement(el: Element): string {
+  return (
+    el.getAttribute("r:id") ||
+    el.getAttribute("r:embed") ||
+    el.getAttribute("id") ||
+    el.getAttributeNS(
+      "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+      "id"
+    ) ||
+    el.getAttributeNS(
+      "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+      "embed"
+    ) ||
+    ""
+  );
+}
+
 export async function extractDocxDirectly(file: File, keyPrefix: string = "img_") {
   const zip = await JSZip.loadAsync(await file.arrayBuffer());
   const mediaMap: Record<string, string> = {};
@@ -676,18 +300,22 @@ export async function extractDocxDirectly(file: File, keyPrefix: string = "img_"
     Array.from(xml.getElementsByTagName("Relationship")).forEach((rel) => {
       const id = rel.getAttribute("Id");
       const target = rel.getAttribute("Target");
-      if (id && target) relsMap[id] = target.replace(/^media\//, "word/media/");
+      if (id && target) {
+        relsMap[id] = normalizeDocxZipTarget(target);
+      }
     });
   }
 
   let imgCount = 1;
   const pathToToken: Record<string, string> = {};
   const relIdToToken: Record<string, string> = {};
+  const wmfEmfRelMap: Record<string, { zipPath: string; ext: "wmf" | "emf" }> = {};
 
-  for (const [rId, path] of Object.entries(relsMap)) {
-    const zipPath = path.startsWith("word/") ? path : "word/" + path;
+  for (const [rId, zipPath] of Object.entries(relsMap)) {
     const fileEntry = zip.files[zipPath];
-    if (fileEntry && /\.(png|jpe?g|gif|webp|svg)$/i.test(zipPath)) {
+    if (!fileEntry) continue;
+
+    if (/\.(png|jpe?g|gif|webp|svg)$/i.test(zipPath)) {
       if (!pathToToken[zipPath]) {
         const b64 = await fileEntry.async("base64");
         let ext = "jpeg";
@@ -702,18 +330,23 @@ export async function extractDocxDirectly(file: File, keyPrefix: string = "img_"
         pathToToken[zipPath] = "[img:$" + key + "$]";
       }
       relIdToToken[rId] = pathToToken[zipPath];
+    } else if (/\.(wmf|emf)$/i.test(zipPath)) {
+      const ext = zipPath.toLowerCase().endsWith(".emf") ? "emf" : "wmf";
+      wmfEmfRelMap[rId] = { zipPath, ext };
     }
   }
 
+  // Giải mã toàn bộ công thức MathType OLE2 CFB (`word/embeddings/oleObject*.bin`) qua CFB + MTEF v5
   const oleCache: Record<string, string> = {};
-  for (const [rId, path] of Object.entries(relsMap)) {
-    const zipPath = path.startsWith("word/") ? path : "word/" + path;
+  for (const [rId, zipPath] of Object.entries(relsMap)) {
     if (/embeddings\/oleObject\d*\.bin$/i.test(zipPath)) {
       const fileEntry = zip.files[zipPath];
       if (fileEntry) {
         const uint8 = await fileEntry.async("uint8array");
-        const parsed = parseMathTypeBinary(uint8);
-        if (parsed) oleCache[rId] = parsed;
+        const parsed = parseMathTypeOleToLatex(uint8);
+        if (parsed && isCleanLatex(parsed)) {
+          oleCache[rId] = parsed;
+        }
       }
     }
   }
@@ -722,28 +355,84 @@ export async function extractDocxDirectly(file: File, keyPrefix: string = "img_"
   if (!docFile) throw new Error("File Word không hợp lệ.");
   const docXml = new DOMParser().parseFromString(await docFile.async("string"), "text/xml");
 
-  const processOleObject = (objNode: Element): string => {
-    const allDescendants = Array.from(objNode.getElementsByTagName("*"));
-    let oleRId = "";
+  // Dự phòng thông minh cho các <w:object> không giải mã được từ oleObject*.bin:
+  // 1) Thử tách MTEF ẩn trong ảnh `.wmf` (comment AppsMFCC).
+  // 2) Nếu vẫn rỗng, đóng gói ảnh dự phòng WMF/EMF (hoặc PNG/JPG kèm theo) vào mediaMap để không mất trắng công thức.
+  const wmfLatexCache: Record<string, string> = {};
+  const allObjectNodes = Array.from(docXml.getElementsByTagNameNS("*", "object"));
 
-    for (const el of allDescendants) {
+  for (const objNode of allObjectNodes) {
+    const descendants = Array.from(objNode.getElementsByTagName("*"));
+    let oleRId = "";
+    const previewRIds: string[] = [];
+
+    for (const el of descendants) {
       const tag = (el.localName || el.nodeName).toLowerCase();
       if (tag.includes("oleobject")) {
-        oleRId =
-          el.getAttribute("r:id") ||
-          el.getAttribute("id") ||
-          el.getAttributeNS(
-            "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
-            "id"
-          ) ||
-          "";
+        oleRId = getRelIdFromElement(el);
+      } else if (tag === "imagedata" || tag === "blip") {
+        const imgRId = getRelIdFromElement(el);
+        if (imgRId) previewRIds.push(imgRId);
       }
     }
 
     if (oleRId && oleCache[oleRId] && isCleanLatex(oleCache[oleRId])) {
+      continue;
+    }
+
+    for (const imgRId of previewRIds) {
+      const meta = wmfEmfRelMap[imgRId];
+      if (!meta) continue;
+      const wmfEntry = zip.files[meta.zipPath];
+      if (!wmfEntry) continue;
+
+      if (meta.ext === "wmf" && !(imgRId in wmfLatexCache)) {
+        const bytes = await wmfEntry.async("uint8array");
+        const recovered = parseMathTypeWmfToLatex(bytes);
+        wmfLatexCache[imgRId] = recovered && isCleanLatex(recovered) ? recovered : "";
+      }
+
+      if (!wmfLatexCache[imgRId] && !relIdToToken[imgRId]) {
+        if (!pathToToken[meta.zipPath]) {
+          const b64 = await wmfEntry.async("base64");
+          const key = keyPrefix + "eq_" + imgCount++;
+          const mime = meta.ext === "emf" ? "image/x-emf" : "image/x-wmf";
+          mediaMap[key] = `data:${mime};base64,${b64}`;
+          pathToToken[meta.zipPath] = "[img:$" + key + "$]";
+        }
+        relIdToToken[imgRId] = pathToToken[meta.zipPath];
+      }
+    }
+  }
+
+  const processOleObject = (objNode: Element): string => {
+    const allDescendants = Array.from(objNode.getElementsByTagName("*"));
+    let oleRId = "";
+    const previewRIds: string[] = [];
+
+    for (const el of allDescendants) {
+      const tag = (el.localName || el.nodeName).toLowerCase();
+      if (tag.includes("oleobject")) {
+        oleRId = getRelIdFromElement(el);
+      } else if (tag === "imagedata" || tag === "blip") {
+        const imgRId = getRelIdFromElement(el);
+        if (imgRId) previewRIds.push(imgRId);
+      }
+    }
+
+    // 1. Ưu tiên kết quả giải mã chuẩn OLE2 CFB -> Equation Native -> MTEF v5
+    if (oleRId && oleCache[oleRId] && isCleanLatex(oleCache[oleRId])) {
       return " " + oleCache[oleRId] + " ";
     }
 
+    // 2. Dự phòng: MTEF trích từ comment AppsMFCC của ảnh WMF đi kèm
+    for (const imgRId of previewRIds) {
+      if (wmfLatexCache[imgRId] && isCleanLatex(wmfLatexCache[imgRId])) {
+        return " " + wmfLatexCache[imgRId] + " ";
+      }
+    }
+
+    // 3. Dự phòng: text thuần bên trong object nếu có
     const fallbackText = Array.from(objNode.getElementsByTagNameNS("*", "t"))
       .map((t: any) => t.textContent || "")
       .join("")
@@ -752,18 +441,15 @@ export async function extractDocxDirectly(file: File, keyPrefix: string = "img_"
       return " $" + fallbackText + "$ ";
     }
 
+    // 4. Dự phòng cuối: ảnh PNG/JPG/WMF/EMF đính kèm của đối tượng OLE (tránh mất trắng công thức)
+    for (const imgRId of previewRIds) {
+      if (relIdToToken[imgRId]) {
+        return " " + relIdToToken[imgRId] + " ";
+      }
+    }
+
     for (const el of allDescendants) {
-      const rId =
-        el.getAttribute("r:id") ||
-        el.getAttribute("r:embed") ||
-        el.getAttributeNS(
-          "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
-          "id"
-        ) ||
-        el.getAttributeNS(
-          "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
-          "embed"
-        );
+      const rId = getRelIdFromElement(el);
       if (rId && relIdToToken[rId]) {
         return " " + relIdToToken[rId] + " ";
       }
@@ -794,17 +480,7 @@ export async function extractDocxDirectly(file: File, keyPrefix: string = "img_"
       }
 
       if (name === "blip" || name === "imagedata") {
-        const rId =
-          el.getAttribute("r:embed") ||
-          el.getAttribute("r:id") ||
-          el.getAttributeNS(
-            "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
-            "embed"
-          ) ||
-          el.getAttributeNS(
-            "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
-            "id"
-          );
+        const rId = getRelIdFromElement(el);
         if (rId && relIdToToken[rId]) {
           line += " " + relIdToToken[rId] + " ";
         }
@@ -1849,8 +1525,9 @@ export function cleanAndNormalizeMath(raw: string): string {
     }
   );
 
+  // Chỉ bọc $$...$$ cho khối align/aligned trần (tránh chèn $$ vào giữa $\left[\begin{aligned}...\end{aligned}\right.$)
   text = text.replace(
-    /(?<!\$\$)\\begin\{(?:align|aligned)\}([\s\S]*?)\\end\{(?:align|aligned)\}(?!\$\$)/gi,
+    /(?<!\$\$)(?<!\\left\[)(?<!\\left\\\{)(?<!\$)\\begin\{(?:align|aligned)\}([\s\S]*?)\\end\{(?:align|aligned)\}(?!\$\$)(?!\\right\.)(?!\$)/gi,
     (match) => {
       return "$$" + match + "$$";
     }
