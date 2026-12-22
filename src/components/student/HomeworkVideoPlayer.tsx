@@ -1883,6 +1883,8 @@ const SAFE_UNARY_FUNCS: Record<string, (v: number) => number> = {
   sqrt: Math.sqrt,
   abs: Math.abs,
   log: Math.log,
+  log10: Math.log10,
+  log2: Math.log2,
   ln: Math.log,
   exp: Math.exp,
   cbrt: Math.cbrt
@@ -3036,7 +3038,11 @@ function ImageScanOverlay({
       const found = lookup.get(key);
       if (!found) continue;
       seen.add(key);
-      const [ymin, xmin, ymax, xmax] = found.box2d;
+      const rawBox = Array.isArray(found.box2d)
+        ? found.box2d
+        : (found as { box_2d?: [number, number, number, number] }).box_2d;
+      if (!Array.isArray(rawBox) || rawBox.length !== 4) continue;
+      const [ymin, xmin, ymax, xmax] = rawBox;
       const cx = clamp((xmin + xmax) / 20, 2, 98);
       const cy = clamp((ymin + ymax) / 20, 2, 98);
       const spanPct = Math.max((xmax - xmin) / 10, (ymax - ymin) / 10);
@@ -3138,7 +3144,7 @@ function MathSceneRenderer({
     <div
       className={cn(
         "relative w-full",
-        isFullscreen ? "max-w-[420px]" : "max-w-[278px]"
+        isFullscreen ? "max-w-[440px]" : "max-w-[360px]"
       )}
       style={{ aspectRatio: "360 / 280" }}
     >
@@ -3256,7 +3262,7 @@ function TopQuestionVisual({
             alt={"Hình minh họa " + lesson.questionLabel}
             className={cn(
               "block max-w-full w-auto h-auto bg-white mix-blend-multiply select-none",
-              isFullscreen ? "max-h-[44vh]" : "max-h-[210px] lg:max-h-[240px]"
+              isFullscreen ? "max-h-[44vh]" : "max-h-[240px] lg:max-h-[280px]"
             )}
           />
           {useImageScan &&
@@ -3284,7 +3290,7 @@ function TopQuestionVisual({
           <div
             className={cn(
               "relative w-full",
-              isFullscreen ? "max-w-[400px]" : "max-w-[270px]"
+              isFullscreen ? "max-w-[420px]" : "max-w-[340px]"
             )}
             style={{ aspectRatio: "360 / 280" }}
           >
@@ -4470,7 +4476,7 @@ export default function HomeworkVideoPlayer({
           <div
             className={cn(
               "relative flex flex-col rounded-lg bg-white border border-slate-200/90 overflow-hidden",
-              isFullscreen ? "min-h-0" : "min-h-[250px] lg:min-h-[280px]"
+              isFullscreen ? "min-h-0" : "min-h-[280px] xl:min-h-[320px]"
             )}
           >
             <button
@@ -4613,7 +4619,7 @@ export default function HomeworkVideoPlayer({
             <div
               className={cn(
                 "rounded-lg bg-white border border-slate-200/90 overflow-y-auto p-2.5 flex items-center justify-center",
-                isFullscreen ? "min-h-0" : "min-h-[220px] lg:min-h-[280px]"
+                isFullscreen ? "min-h-0" : "min-h-[240px] xl:min-h-[320px]"
               )}
             >
               <TopQuestionVisual
@@ -4661,7 +4667,7 @@ export default function HomeworkVideoPlayer({
           "relative flex flex-col bg-white overflow-hidden cursor-pointer",
           isFullscreen
             ? "w-full h-full"
-            : "border border-slate-200/90 rounded-xl min-h-[480px] xl:min-h-[520px]"
+            : "w-full border border-slate-200/90 rounded-xl min-h-[480px] xl:min-h-[540px]"
         )}
       >
         <TctBrandBanner
@@ -4673,7 +4679,7 @@ export default function HomeworkVideoPlayer({
         <div
           className={cn(
             "relative flex-1 flex flex-col overflow-hidden",
-            isFullscreen ? "min-h-0" : "min-h-[430px] xl:min-h-[468px]"
+            isFullscreen ? "min-h-0" : "min-h-[430px] xl:min-h-[488px]"
           )}
         >
           <AnimatePresence mode="popLayout" initial={false}>
