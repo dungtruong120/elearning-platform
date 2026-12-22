@@ -1,9 +1,70 @@
 /**
  * Kiểu dữ liệu chuẩn cho hệ thống Bảng Giảng AI Tương Tác (Tâm Chí Tài EduNexus).
- * Kịch bản JSON nhẹ (~8 KB/câu) + chú thích vector giáo viên (0 byte Egress Storage)
- * lưu trong cột `data` (JSONB); audio MP3 (ElevenLabs 22.05kHz 32kbps hoặc Edge-TTS
- * 24kHz 48kbps) lưu trên Supabase Storage bucket `exam-media`.
+ * Hỗ trợ đầy đủ cả kiến trúc Local Studio → Web Player (`lesson-pack.json`, `customSvg`,
+ * `mathScene`) lẫn dữ liệu bài giảng bảng trắng hiện hành (kịch bản JSON + chú thích vector
+ * giáo viên 0 byte Egress lưu trong cột `data` JSONB; audio MP3 lưu trên Storage / R2).
  */
+
+/* ------------------------------------------------------------------ */
+/* PHẦN 1: Chuẩn dữ liệu `lesson-pack.json` (Local Studio → Web)      */
+/* ------------------------------------------------------------------ */
+
+export interface LessonStep {
+  id?: string;
+  title: string;              // Tiêu đề ngắn của bước (VD: "Xác định hệ trục tọa độ Oxyz")
+  boardLines: string[];       // Các dòng chữ + LaTeX ($...$) hiển thị trên bảng trắng
+  speech: string;             // Lời thoại tương ứng của bước này
+  startMs: number;            // Mốc bắt đầu (ms) trong file audio của câu
+  endMs: number;              // Mốc kết thúc (ms) trong file audio của câu
+  highlightParts?: string[];  // ID các thành phần cần sáng lên trên SVG / MathScene (nếu có)
+  highlightLabels?: string[]; // Tên các đỉnh cần khoanh sáng trên ảnh gốc (image_scan)
+}
+
+export interface ImportedLessonItem {
+  questionId: string;         // PHẢI khớp chính xác id câu hỏi trong đề thi gốc
+  orderIndex?: number;        // Số thứ tự câu (1, 2, 3...)
+  topicTag?: string;          // Nhãn chuyên đề ngắn
+  audioUrl: string;           // Link file .mp3 (Supabase Storage / R2 / URL tĩnh)
+  durationMs: number;         // Tổng thời lượng file audio (ms)
+  steps: LessonStep[];        // Các bước lời giải & phụ đề
+  customSvg?: string;         // Chuỗi mã <svg viewBox="0 0 360 280">...</svg> do Antigravity vẽ sẵn cho câu thực tế / hình học
+  mathScene?: any;            // Dữ liệu space_3d / function_2d / image_scan (nếu không dùng customSvg)
+  caption?: string;           // Chú thích ngắn dưới hình minh họa (VD: "Hình chiếu G của I lên (Oxy)")
+}
+
+export interface LessonPackPayload {
+  version: "1.0";
+  examId: string;
+  examTitle?: string;
+  generatedAt?: string;
+  lessons: ImportedLessonItem[];
+}
+
+/** Cấu trúc từng câu hỏi khi Admin xuất `exam-export-[id].json` sang Local Studio. */
+export interface ExamExportQuestionItem {
+  questionId: string;
+  orderIndex: number;
+  sectionTitle: string;
+  type: string;
+  promptHtml: string;
+  options: { key: string; textHtml: string }[];
+  correctAnswer: string;
+  solutionHtml: string;
+  imageUrl: string | null;
+}
+
+/** Payload chuẩn cho file `exam-export-[id].json`. */
+export interface ExamExportPayload {
+  examId: string;
+  examTitle: string;
+  totalQuestions: number;
+  exportedAt?: string;
+  questions: ExamExportQuestionItem[];
+}
+
+/* ------------------------------------------------------------------ */
+/* Kiểu dữ liệu đầy đủ của trình phát & trình biên tập bài giảng AI   */
+/* ------------------------------------------------------------------ */
 
 /** Thao tác của cây bút stylus khi nhấn mạnh từ khóa đề bài hoặc kết quả trên trang vở. */
 export interface AiPenAction {
@@ -96,9 +157,12 @@ export interface AiQuestionDiagram {
   /** Ảnh gốc trích từ file đề Word (giữ 100% ảnh gốc khi type = "image_overlay"). */
   baseImageUrl?: string;
   elements: AiDiagramElement[];
+  /** Dữ liệu hình học toán học 2D/3D hoặc bounding box ảnh gốc (nếu có). */
+  mathScene?: any;
 }
 
 export interface AiLessonStep {
+  id?: string;
   stepIndex: number;
   /** Mốc bắt đầu trong nội bộ câu hỏi (ms). */
   startMs: number;
@@ -106,28 +170,40 @@ export interface AiLessonStep {
   endMs: number;
   /** Lời giảng tự nhiên như thầy giáo ngồi cạnh chỉ bài (không chứa LaTeX thô) cho ElevenLabs / Edge-TTS. */
   speech: string;
-  /** Nhãn nội bộ ngắn gọn phục vụ quản trị Step Editor (KHÔNG hiển thị trên trang vở học sinh). */
+  /** Tiêu đề ngắn của bước (tương thích `LessonStep.title`). */
+  title?: string;
+  /** Nhãn nội bộ ngắn gọn phục vụ quản trị Step Editor & tiêu đề ý trên bảng trắng. */
   boardTitle?: string;
+  /** Danh sách dòng chữ + LaTeX (`LessonStep.boardLines`). */
+  boardLines?: string[];
   /** Nội dung viết tay cô đọng lên trang vở ($...$, $$...$$), phân tách dòng bằng \n. */
   boardLatex: string;
   /** Các cụm từ nguyên văn trên đề bài gốc cần gạch chân/bôi vàng ở bước này. */
   promptHighlights?: string[];
   /** Các ký tự phương án nhiễu bị gạch chéo đỏ loại bỏ ở bước này, VD: ["C", "D"]. */
   crossedOptions?: string[];
+  /** Kết luận từng mệnh đề Đúng/Sai cho câu trắc nghiệm a, b, c, d. */
+  statementVerdicts?: { key: string; isTrue: boolean }[];
   /** Màu mực giáo viên viết trên trang vở iPad: "black" (#0F172A), "blue" (#1D4ED8), "red" (#DC2626). */
   inkColor?: AiInkColor;
   /** Trường tương thích ngược; luôn để trống khi sinh bài giảng mới (chỉ dùng annotations của giáo viên). */
   imagePins?: AiImagePin[];
   /** Chú thích trực quan ngắn gọn (hỗ trợ $...$) hiển thị bên dưới ảnh ở bước này. */
   diagramNote?: string;
-  /** Danh sách id các nét vẽ SVG cần tô sáng đồng bộ (cho bộ câu mẫu). */
+  /** Danh sách id các nét vẽ SVG cần tô sáng đồng bộ. */
   highlightDiagramIds?: string[];
+  /** ID các thành phần cần sáng lên trên `customSvg` / `MathScene` (chuẩn `LessonStep`). */
+  highlightParts?: string[];
+  /** Tên các đỉnh cần khoanh sáng trên ảnh gốc (`image_scan`). */
+  highlightLabels?: string[];
   penAction?: AiPenAction;
 }
 
 export interface AiQuestionLesson {
   questionId: string;
   questionNumber: number;
+  /** Số thứ tự câu tương thích `ImportedLessonItem.orderIndex`. */
+  orderIndex?: number;
   /** VD: "Câu 1". */
   questionLabel: string;
   /** VD: "Cực trị hàm số", "Thể tích khối chóp". */
@@ -138,13 +214,21 @@ export interface AiQuestionLesson {
   correctAnswer?: string;
   /** Lời giải & mẹo giải nhanh của giáo viên làm nguồn chuẩn để AI bám sát. */
   teacherSolution?: string;
-  /** Link file MP3 thật trên Supabase Storage (ElevenLabs hoặc Edge-TTS). */
+  /** Link file MP3 thật trên Supabase Storage / R2 / URL tĩnh. */
   audioUrl?: string;
   /** Tên giọng đọc hoặc ElevenLabs Voice ID đã dùng để thu âm. */
   voiceName?: string;
   /** Nhà cung cấp TTS đã tạo file âm thanh ("elevenlabs" | "edge_tts" | "none"). */
   ttsProvider?: "elevenlabs" | "edge_tts" | "none";
+  /** Tổng thời lượng file audio (ms), đồng bộ cùng `totalDurationMs`. */
+  durationMs?: number;
   totalDurationMs: number;
+  /** Chuỗi mã `<svg viewBox="0 0 360 280">...</svg>` do Local Studio vẽ sẵn (ưu tiên hiển thị cao nhất). */
+  customSvg?: string;
+  /** Dữ liệu `space_3d` / `function_2d` / `image_scan` (ưu tiên thứ 2 sau `customSvg`). */
+  mathScene?: any;
+  /** Chú thích ngắn hiển thị bên dưới hình minh họa. */
+  caption?: string;
   diagram?: AiQuestionDiagram;
   /** Danh sách nét chú thích vector giáo viên vẽ trực tiếp lên ảnh đề gốc (tọa độ % 0–100). */
   annotations?: TeacherAnnotationItem[];
