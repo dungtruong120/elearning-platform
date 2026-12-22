@@ -1,1685 +1,1105 @@
 "use client";
 
-import React, { useState, useMemo, useCallback, useEffect, useRef } from "react";
+import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import { motion } from "framer-motion";
 import {
   ArrowLeft,
-  Video,
-  PenTool,
-  FileText,
-  BookOpen,
+  Trophy,
   Clock,
-  Play,
+  FileText,
   ExternalLink,
-  Layers,
-  Zap,
-  Award,
-  Loader2,
-  Printer,
-  Camera,
-  CheckCircle2,
+  History,
+  Play,
   Eye,
-  Sparkles,
-  X,
-  Send,
-  ImagePlus
+  Camera,
+  Download,
+  Lock
 } from "lucide-react";
-import katex from "katex";
-import "katex/dist/katex.min.css";
 import { Profile, ExamAttempt } from "@/types";
 import { SeasonalHeaderAccent } from "@/components/common/SeasonalTheme";
+import { formatEmbedUrl } from "@/lib/utils";
+import { PaperScanModal } from "@/components/student/paper/PaperScanModal";
+import { PaperReviewView } from "@/components/student/paper/PaperReviewView";
+import HomeworkVideoPlayer from "@/components/student/HomeworkVideoPlayer";
+import type { AiQuestionLesson } from "@/types/ai-lesson";
 import {
   openPrintableDynamicAnswerSheet,
   formatStudentAutoSBD,
-  resolveCompleteExamObject
+  gradeOMRSubmission
 } from "@/lib/omrEngine";
-import { ExamEntryModal } from "@/components/student/ExamEntryModal";
-import { DigitalAnswerSheetView } from "@/components/student/paper/DigitalAnswerSheetView";
-import { PaperScanModal } from "@/components/student/paper/PaperScanModal";
-import { PaperReviewView } from "@/components/student/paper/PaperReviewView";
-import { supabase } from "@/lib/supabaseClient";
 
-const SafePaperScanModal = PaperScanModal as React.ComponentType<any>;
-
-interface LessonWorkspaceViewProps {
-  lesson: any;
-  profile?: Profile | null;
-  onBackToCatalog: () => void;
-  onStartQuiz: (
-    quizId: string,
-    quizTitle: string,
-    isHomework: boolean,
-    durationMinutes?: number
-  ) => void;
+interface PracticeExamWorkspaceProps {
+  exam: any;
+  profile: Profile;
+  attempts: any[];
+  onBack: () => void;
+  onRetake: () => void;
+  onViewFile: () => void;
+  onReviewAttempt?: (attempt: any) => void;
 }
 
-interface VideoAiMessage {
+interface ResolvedAttachmentItem {
   id: string;
-  role: "user" | "assistant";
-  text: string;
-  imagePreview?: string;
+  title: string;
+  url: string;
+  subtitle: string;
 }
 
-/**
- * Chuẩn hóa link YouTube hoặc Google Drive sang URL nhúng iframe gốc mượt mà
- */
-function getEmbedVideoUrl(url: string): string {
-  if (!url) return "";
-  try {
-    const trimmed = url.trim();
-    const ytPatterns = [
-      /(?:youtube\.com\/watch\?(?:.*&)?v=)([a-zA-Z0-9_-]{11})/,
-      /(?:youtu\.be\/)([a-zA-Z0-9_-]{11})/,
-      /(?:youtube(?:-nocookie)?\.com\/embed\/)([a-zA-Z0-9_-]{11})/,
-      /(?:youtube\.com\/shorts\/)([a-zA-Z0-9_-]{11})/
-    ];
-
-    for (const regex of ytPatterns) {
-      const match = trimmed.match(regex);
-      if (match && match[1]) {
-        return `https://www.youtube.com/embed/${match[1]}?rel=0&modestbranding=1`;
-      }
-    }
-
-    if (trimmed.includes("drive.google.com/file/d/")) {
-      const fileId = trimmed.split("/file/d/")[1]?.split("/")[0];
-      if (fileId) {
-        return `https://drive.google.com/file/d/${fileId}/preview`;
-      }
-    }
-
-    return trimmed;
-  } catch {
-    return url;
-  }
-}
-
-/**
- * Nén ảnh qua canvas về maxWidth = 1024px (JPEG 0.8) để tiết kiệm token và băng thông
- */
-function compressImageToJpegBase64(
-  fileOrBlob: Blob,
-  maxWidth = 1024,
-  quality = 0.8
-): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const objectUrl = URL.createObjectURL(fileOrBlob);
-    const img = new Image();
-
-    img.onload = () => {
-      try {
-        const srcW = img.naturalWidth || img.width || 1024;
-        const srcH = img.naturalHeight || img.height || 768;
-        const scale = srcW > maxWidth ? maxWidth / srcW : 1;
-
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.max(1, Math.round(srcW * scale));
-        canvas.height = Math.max(1, Math.round(srcH * scale));
-
-        const ctx = canvas.getContext("2d");
-        if (!ctx) {
-          throw new Error("Không khởi tạo được canvas nén ảnh.");
-        }
-
-        ctx.fillStyle = "#FFFFFF";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-        const compressed = canvas.toDataURL("image/jpeg", quality);
-        URL.revokeObjectURL(objectUrl);
-        resolve(compressed);
-      } catch (err) {
-        URL.revokeObjectURL(objectUrl);
-        reject(err);
-      }
-    };
-
-    img.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === "string") resolve(reader.result);
-        else reject(new Error("Không đọc được file ảnh."));
-      };
-      reader.onerror = () => reject(new Error("Không đọc được file ảnh."));
-      reader.readAsDataURL(fileOrBlob);
-    };
-
-    img.src = objectUrl;
-  });
-}
-
-function sanitizeAiLatex(tex: string): string {
-  if (!tex) return "";
-  return String(tex)
-    .replace(/\\in\s+fty/gi, "\\infty")
-    .replace(
-      /(\\infty|\\cup|\\cap|\\notin|\\subseteq|\\subset(?![a-zA-Z])|\\in(?![a-zA-Z])|\\forall|\\exists|\\rightarrow|\\Rightarrow|\\Leftrightarrow|\\perp|\\parallel)([a-zA-Z])/g,
-      "$1 $2"
-    );
-}
-
-function AiMathRenderer({ content }: { content: string }) {
-  if (!content) return null;
-
-  let text = String(content).normalize("NFC");
-  text = text.replace(/\\\[([\s\S]*?)\\\]/g, (_, m) => `$$${m}$$`);
-  text = text.replace(/\\\(([\s\S]*?)\\\)/g, (_, m) => `$${m}$`);
-
-  const parts = text.split(/(\$\$[\s\S]*?\$\$|\$[^\$]+?\$)/g);
+function isAnswerKeyAttachment(title: string): boolean {
+  if (!title) return false;
+  const lower = String(title).normalize("NFC").toLowerCase();
+  const noAccent = lower
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[đĐ]/g, "d");
 
   return (
-    <span className="block text-[13px] font-normal leading-[1.65] text-slate-800 [&_.katex]:text-[1.03em] [&_.katex]:font-normal [&_.katex]:text-slate-800 [&_.katex-display]:my-1.5">
-      {parts.map((part, idx) => {
-        if (!part) return null;
-
-        if (part.startsWith("$")) {
-          const isBlock = part.startsWith("$$");
-          const rawMath = sanitizeAiLatex(
-            isBlock ? part.slice(2, -2).trim() : part.slice(1, -1).trim()
-          );
-          if (!rawMath) return null;
-
-          if (!isBlock && /^[+-]?\d+(?:[.,]\d+)?$/.test(rawMath)) {
-            return <span key={idx}>{rawMath}</span>;
-          }
-
-          const needsDisplaySize =
-            !isBlock &&
-            !rawMath.startsWith("\\displaystyle") &&
-            /(?:\\frac|\\int|\\sum|\\lim|\\prod)(?![a-zA-Z])/.test(rawMath);
-          const math = needsDisplaySize ? `\\displaystyle ${rawMath}` : rawMath;
-
-          try {
-            return (
-              <span
-                key={idx}
-                className={
-                  isBlock
-                    ? "block my-1.5 text-center overflow-x-auto custom-scrollbar font-normal"
-                    : "inline align-baseline px-0.5 font-normal"
-                }
-                dangerouslySetInnerHTML={{
-                  __html: katex.renderToString(math, {
-                    displayMode: isBlock,
-                    throwOnError: false
-                  })
-                }}
-              />
-            );
-          } catch {
-            return (
-              <span key={idx} className="italic text-[#1D4ED8] px-0.5">
-                {rawMath}
-              </span>
-            );
-          }
-        }
-
-        const boldSegments = part.split(/(\*\*[^*]+\*\*)/g);
-        return (
-          <span key={idx} className="whitespace-pre-line">
-            {boldSegments.map((seg, sIdx) => {
-              if (seg.startsWith("**") && seg.endsWith("**") && seg.length > 4) {
-                return (
-                  <strong key={sIdx} className="font-semibold text-slate-900">
-                    {seg.slice(2, -2)}
-                  </strong>
-                );
-              }
-              return <React.Fragment key={sIdx}>{seg}</React.Fragment>;
-            })}
-          </span>
-        );
-      })}
-    </span>
+    lower.includes("đáp án") ||
+    lower.includes("lời giải") ||
+    noAccent.includes("dap an") ||
+    noAccent.includes("loi giai")
   );
 }
 
-export function LessonWorkspaceView({
-  lesson,
-  profile,
-  onBackToCatalog,
-  onStartQuiz
-}: LessonWorkspaceViewProps) {
-  const allVideos: any[] = useMemo(
-    () => (Array.isArray(lesson?.video_list) ? lesson.video_list : []),
-    [lesson?.video_list]
-  );
+function resolveExamAttachments(exam: any): ResolvedAttachmentItem[] {
+  const result: ResolvedAttachmentItem[] = [];
+  const seenUrls = new Set<string>();
 
-  const lectureVideos = useMemo(() => {
-    return allVideos.filter((v) => !v?.type || v.type === "lecture");
-  }, [allVideos]);
-
-  const homeworkSolutionVideos = useMemo(() => {
-    return allVideos.filter((v) => v?.type === "homework_solution");
-  }, [allVideos]);
-
-  const [videoTab, setVideoTab] = useState<"lecture" | "homework_solution">(() =>
-    lectureVideos.length === 0 && homeworkSolutionVideos.length > 0
-      ? "homework_solution"
-      : "lecture"
-  );
-  const [selectedLectureIdx, setSelectedLectureIdx] = useState<number>(0);
-  const [selectedSolutionIdx, setSelectedSolutionIdx] = useState<number>(0);
-
-  // TRỢ GIẢNG AI (VIDEO_QA) STATE & REFS
-  const [isAiDrawerOpen, setIsAiDrawerOpen] = useState<boolean>(false);
-  const [aiMessages, setAiMessages] = useState<VideoAiMessage[]>([]);
-  const [aiInputText, setAiInputText] = useState<string>("");
-  const [aiDraftImageBase64, setAiDraftImageBase64] = useState<string | null>(null);
-  const [isAiLoading, setIsAiLoading] = useState<boolean>(false);
-  const aiFileInputRef = useRef<HTMLInputElement | null>(null);
-  const aiChatEndRef = useRef<HTMLDivElement | null>(null);
-
-  // Tự động chọn tab Chữa BTVN nếu chưa có Video lý thuyết nhưng đã có Video chữa BTVN
-  useEffect(() => {
-    if (lectureVideos.length === 0 && homeworkSolutionVideos.length > 0) {
-      setVideoTab("homework_solution");
-    } else {
-      setVideoTab("lecture");
-    }
-    setSelectedLectureIdx(0);
-    setSelectedSolutionIdx(0);
-  }, [lesson?.id, lectureVideos.length, homeworkSolutionVideos.length]);
-
-  const [selectedQuizForEntry, setSelectedQuizForEntry] = useState<any | null>(null);
-  const [isEntryHomework, setIsEntryHomework] = useState<boolean>(false);
-  const [isEntryModalOpen, setIsEntryModalOpen] = useState<boolean>(false);
-  const [isResolvingExam, setIsResolvingExam] = useState<boolean>(false);
-
-  const [activeDigitalExam, setActiveDigitalExam] = useState<any | null>(null);
-  const [activePaperScanExam, setActivePaperScanExam] = useState<any | null>(null);
-  const [reviewingPaperAttempt, setReviewingPaperAttempt] = useState<{
-    attempt: ExamAttempt;
-    exam: any;
-  } | null>(null);
-
-  // Lưu trữ danh sách các lượt nộp bài (bao gồm cả Web và Giấy) để đồng bộ tiến độ hoàn thành
-  const [studentAttempts, setStudentAttempts] = useState<any[]>([]);
-
-  // Số báo danh tự động của học sinh (đồng bộ 100% với Bảng SBD Lớp của Admin)
-  const [studentAutoSbd, setStudentAutoSbd] = useState<string>(() =>
-    formatStudentAutoSBD(profile)
-  );
-
-  const loadStudentAttemptsFromStorage = useCallback(() => {
-    if (typeof window === "undefined") return;
-    try {
-      const raw = localStorage.getItem("edunexus_attempts");
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          setStudentAttempts(parsed);
-        }
-      }
-    } catch {}
-  }, []);
-
-  useEffect(() => {
-    loadStudentAttemptsFromStorage();
-    if (typeof window !== "undefined") {
-      window.addEventListener("storage", loadStudentAttemptsFromStorage);
-      return () => window.removeEventListener("storage", loadStudentAttemptsFromStorage);
-    }
-  }, [loadStudentAttemptsFromStorage]);
-
-  useEffect(() => {
-    if (profile?.student_code) {
-      setStudentAutoSbd(
-        String(profile.student_code).replace(/\D/g, "").padStart(6, "0").slice(-6)
-      );
-    } else {
-      setStudentAutoSbd(formatStudentAutoSBD(profile));
-    }
-  }, [profile]);
-
-  const fallbackProfile: Profile = useMemo(() => {
-    if (profile) return profile;
-    return {
-      id: "student-guest",
-      username: "student",
-      full_name: "Học sinh",
-      role: "student",
-      grade: "Lớp 12",
-      school: "THPT"
-    } as Profile;
-  }, [profile]);
-
-  // Tìm lượt nộp điểm cao nhất của học sinh cho 1 BTVN hoặc Đề KT cụ thể
-  const findBestAttemptForQuizItem = useCallback(
-    (quizItem: any) => {
-      if (!quizItem || studentAttempts.length === 0) return null;
-      const qId = String(quizItem.id || quizItem.quiz_id || "").trim().toLowerCase();
-      const qTitle = String(quizItem.title || "").trim().toLowerCase();
-      const stuId = String(fallbackProfile.id || "").trim().toLowerCase();
-      const stuName = String(fallbackProfile.full_name || "").trim().toLowerCase();
-
-      const matching = studentAttempts.filter((a: any) => {
-        if (!a) return false;
-        const aStuId = String(a.studentId || a.student_id || a.user_id || "").trim().toLowerCase();
-        const aStuName = String(a.studentName || a.student_name || a.full_name || "")
-          .trim()
-          .toLowerCase();
-        const isMyAttempt =
-          (stuId && aStuId === stuId) ||
-          (stuName && aStuName === stuName) ||
-          aStuId.includes(stuId);
-        if (!isMyAttempt) return false;
-
-        const aQId = String(a.quizId || a.quiz_id || a.exam_id || "").trim().toLowerCase();
-        const aQTitle = String(a.examTitle || a.quizTitle || a.title || "").trim().toLowerCase();
-        return (qId && aQId === qId) || (qTitle && aQTitle === qTitle);
-      });
-
-      if (matching.length === 0) return null;
-      return matching.reduce((best, cur) =>
-        Number(cur.score ?? cur.points ?? 0) >= Number(best.score ?? best.points ?? 0) ? cur : best
-      );
-    },
-    [studentAttempts, fallbackProfile]
-  );
-
-  const activeTabVideos = useMemo(() => {
-    return videoTab === "lecture" ? lectureVideos : homeworkSolutionVideos;
-  }, [videoTab, lectureVideos, homeworkSolutionVideos]);
-
-  const currentPlayingVideo = useMemo(() => {
-    if (videoTab === "lecture") {
-      return lectureVideos[selectedLectureIdx] || lectureVideos[0] || null;
-    } else {
-      return homeworkSolutionVideos[selectedSolutionIdx] || homeworkSolutionVideos[0] || null;
-    }
-  }, [
-    videoTab,
-    lectureVideos,
-    selectedLectureIdx,
-    homeworkSolutionVideos,
-    selectedSolutionIdx
-  ]);
-
-  const currentEmbedUrl = useMemo(() => {
-    return currentPlayingVideo?.url ? getEmbedVideoUrl(currentPlayingVideo.url) : "";
-  }, [currentPlayingVideo?.url]);
-
-  // HỖ TRỢ DÁN ẢNH TRỰC TIẾP (CTRL + V / CMD + V) + TỰ ĐỘNG NÉN <= 1024px (JPEG 0.8)
-  const attachCompressedImage = useCallback(async (fileOrBlob: Blob) => {
-    try {
-      const compressedDataUrl = await compressImageToJpegBase64(fileOrBlob, 1024, 0.8);
-      setAiDraftImageBase64(compressedDataUrl);
-    } catch (err) {
-      console.warn("Lỗi nén ảnh đính kèm:", err);
-    }
-  }, []);
-
-  const readClipboardImage = useCallback(
-    (clipboardData: DataTransfer | null) => {
-      if (!clipboardData?.items) return false;
-      for (let i = 0; i < clipboardData.items.length; i++) {
-        const item = clipboardData.items[i];
-        if (item.type && item.type.startsWith("image/")) {
-          const file = item.getAsFile();
-          if (!file) continue;
-          attachCompressedImage(file);
-          return true;
-        }
-      }
-      return false;
-    },
-    [attachCompressedImage]
-  );
-
-  useEffect(() => {
-    if (!isAiDrawerOpen) return;
-    const handleWindowPaste = (e: ClipboardEvent) => {
-      const handled = readClipboardImage(e.clipboardData);
-      if (handled) {
-        e.preventDefault();
-      }
-    };
-    window.addEventListener("paste", handleWindowPaste);
-    return () => window.removeEventListener("paste", handleWindowPaste);
-  }, [isAiDrawerOpen, readClipboardImage]);
-
-  useEffect(() => {
-    if (isAiDrawerOpen && aiChatEndRef.current) {
-      aiChatEndRef.current.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [aiMessages.length, isAiDrawerOpen, isAiLoading]);
-
-  const handleAiFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    attachCompressedImage(file);
-    e.target.value = "";
+  const pushItem = (raw: any, fallbackTitle: string) => {
+    if (!raw) return;
+    const url = String(raw.url || "").trim();
+    if (!url || seenUrls.has(url)) return;
+    seenUrls.add(url);
+    result.push({
+      id: String(raw.id || `doc-${result.length}`),
+      title: String(raw.title || fallbackTitle).trim() || fallbackTitle,
+      url,
+      subtitle: /drive\.google\.com/i.test(url)
+        ? "Tài liệu Google Drive"
+        : /\.pdf(\?|$)/i.test(url)
+          ? "Tài liệu PDF"
+          : "Tài liệu đính kèm (PDF / Drive)"
+    });
   };
 
-  // GỬI CÂU HỎI TỚI POST /api/ai-tutor VỚI MODE "VIDEO_QA"
-  const handleSendAiPrompt = async (customPrompt?: string) => {
-    const promptText = (customPrompt !== undefined ? customPrompt : aiInputText).trim();
-    if ((!promptText && !aiDraftImageBase64) || isAiLoading) return;
-
-    const attachedImg = aiDraftImageBase64;
-
-    const userMsg: VideoAiMessage = {
-      id: "vu-" + Date.now(),
-      role: "user",
-      text: promptText || "Nhờ Gia sư AI giải thích giúp đoạn bài giảng trong ảnh này.",
-      imagePreview: attachedImg || undefined
-    };
-
-    const recentMessages = [...aiMessages.slice(-6), userMsg];
-
-    if (customPrompt === undefined) setAiInputText("");
-    setAiDraftImageBase64(null);
-    setAiMessages((prev) => [...prev, userMsg]);
-    setIsAiLoading(true);
-
+  let rawAttachments: any = exam?.attachments;
+  if (typeof rawAttachments === "string" && rawAttachments.trim().startsWith("[")) {
     try {
-      const res = await fetch("/api/ai-tutor", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          mode: "VIDEO_QA",
-          lessonTitle: lesson?.title || "Bài giảng video",
-          questionText: `Học sinh đang xem video "${currentPlayingVideo?.title || lesson?.title || "Bài giảng"}".`,
-          messages: recentMessages.map((m) => ({
-            role: m.role === "assistant" ? "model" : "user",
-            text: m.text
-          })),
-          imageBase64: attachedImg || undefined,
-          imageMimeType: "image/jpeg"
-        })
-      });
-
-      let replyText = "Gia sư AI đang tạm bận, em vui lòng thử gửi lại sau vài giây nhé.";
-      if (res.ok) {
-        const data = await res.json();
-        replyText =
-          data?.reply ||
-          data?.message ||
-          data?.answer ||
-          data?.text ||
-          "Em có thể nói rõ hơn bước biến đổi nào em đang thấy vướng không?";
-      }
-
-      setAiMessages((prev) => [
-        ...prev,
-        {
-          id: "va-" + Date.now(),
-          role: "assistant",
-          text: replyText
-        }
-      ]);
+      rawAttachments = JSON.parse(rawAttachments);
     } catch {
-      setAiMessages((prev) => [
-        ...prev,
-        {
-          id: "va-" + Date.now(),
-          role: "assistant",
-          text: "Không thể kết nối tới Gia sư AI lúc này. Em kiểm tra lại mạng và thử lại nhé."
-        }
-      ]);
-    } finally {
-      setIsAiLoading(false);
+      rawAttachments = [];
     }
-  };
-
-  // Tách BTVN thành 2 nhóm rõ ràng: Đề làm trực tuyến/OMR & File đề tải về (PDF/Drive)
-  const { quizHomeworks, driveHomeworks } = useMemo(() => {
-    const allHw = Array.isArray(lesson?.homework_files) ? lesson.homework_files : [];
-    const quizList: any[] = [];
-    const driveList: any[] = [];
-
-    allHw.forEach((hw: any) => {
-      if (!hw) return;
-      const isDrive = hw.is_drive_file === true || hw.is_quiz === false;
-      if (isDrive) driveList.push(hw);
-      else quizList.push(hw);
-    });
-
-    return { quizHomeworks: quizList, driveHomeworks: driveList };
-  }, [lesson?.homework_files]);
-
-  // Tách Đề kiểm tra định kỳ thành 2 nhóm rõ ràng: Đề làm trực tuyến & File đề tải về (PDF/Drive)
-  const { quizTests, driveTests } = useMemo(() => {
-    const allTests = Array.isArray(lesson?.test_quizzes) ? lesson.test_quizzes : [];
-    const quizList: any[] = [];
-    const driveList: any[] = [];
-
-    allTests.forEach((test: any) => {
-      if (!test) return;
-      const isDrive = test.is_drive_file === true || test.is_quiz === false;
-      if (isDrive) driveList.push(test);
-      else quizList.push(test);
-    });
-
-    return { quizTests: quizList, driveTests: driveList };
-  }, [lesson?.test_quizzes]);
-
-  const lectureFiles = useMemo(
-    () => (Array.isArray(lesson?.lecture_files) ? lesson.lecture_files : []),
-    [lesson?.lecture_files]
-  );
-  const handwrittenNotes = useMemo(
-    () => (Array.isArray(lesson?.handwritten_notes) ? lesson.handwritten_notes : []),
-    [lesson?.handwritten_notes]
-  );
-  const extraResources = useMemo(
-    () => (Array.isArray(lesson?.extra_resources) ? lesson.extra_resources : []),
-    [lesson?.extra_resources]
-  );
-
-  const totalLearningDocsCount =
-    lectureFiles.length + handwrittenNotes.length + extraResources.length;
-
-  /**
-   * Nạp đầy đủ dữ liệu câu hỏi của đề thi / BTVN từ localStorage hoặc Supabase
-   * Tối ưu Egress: chỉ kéo các trường cần thiết, không dùng select("*")
-   */
-  const resolveFullExamData = useCallback(async (rawQuizItem: any, isHw: boolean) => {
-    if (!rawQuizItem) return null;
-
-    const pickNonEmpty = (...cands: any[]) => {
-      for (let c of cands) {
-        if (!c) continue;
-        if (typeof c === "string") {
-          try {
-            c = JSON.parse(c);
-          } catch {
-            continue;
-          }
-        }
-        if (Array.isArray(c) && c.length > 0) return c;
-      }
-      return [];
-    };
-
-    const localResolved = resolveCompleteExamObject(rawQuizItem);
-    const localQuestions = pickNonEmpty(
-      localResolved?.sections,
-      localResolved?.data,
-      localResolved?.questions
+  }
+  if (Array.isArray(rawAttachments)) {
+    rawAttachments.forEach((item: any, idx: number) =>
+      pushItem(item, `Tài liệu đính kèm ${idx + 1}`)
     );
+  }
 
-    if (localQuestions.length > 0) {
-      return {
-        ...localResolved,
-        data: localQuestions,
-        sections: localQuestions,
-        is_homework: isHw
-      };
+  const rawDriveUrl = String(exam?.driveUrl || "").trim();
+  if (rawDriveUrl) {
+    if (rawDriveUrl.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(rawDriveUrl);
+        if (Array.isArray(parsed)) {
+          parsed.forEach((item: any, idx: number) =>
+            pushItem(item, `Tài liệu đính kèm ${idx + 1}`)
+          );
+        }
+      } catch {}
+    } else if (/^https?:\/\//i.test(rawDriveUrl)) {
+      pushItem(
+        {
+          id: "legacy-drive",
+          title: `File đề thi: ${exam?.title || "Tài liệu PDF / Drive"}`,
+          url: rawDriveUrl
+        },
+        "File đề thi (PDF / Drive)"
+      );
     }
+  }
 
-    const targetId = String(
-      rawQuizItem.quiz_id || rawQuizItem.exam_id || rawQuizItem.id || ""
-    ).trim();
-    const targetTitle = String(rawQuizItem.title || "").trim();
+  return result;
+}
 
+/** Parse an toàn chuỗi JSON hoặc giữ nguyên object/array. */
+function safeParseJson<T = unknown>(raw: unknown): T | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
     try {
-      setIsResolvingExam(true);
+      return JSON.parse(trimmed) as T;
+    } catch {
+      return undefined;
+    }
+  }
+  return raw as T;
+}
 
-      const targetTable = isHw ? "homeworks" : "practice_exams";
-      const selectCols = isHw
-        ? "id, lesson_id, title, data, sections, media_map, duration_minutes"
-        : "id, title, data, media_map, duration_minutes";
+/** Bóc tách toàn bộ danh sách câu hỏi phẳng từ exam.data / exam.sections / exam.questions (hỗ trợ cả JSONB lồng object). */
+function extractFlatQuestionsFromExam(exam: any): any[] {
+  if (!exam || typeof exam !== "object") return [];
 
-      let dbRecord: any = null;
+  const sources: unknown[] = [exam?.data, exam?.sections, exam?.questions];
+  const flat: any[] = [];
+  const seenRefs = new Set<any>();
 
-      if (targetId) {
-        const filterStr = isHw
-          ? `id.eq.${targetId},lesson_id.eq.${targetId}`
-          : `id.eq.${targetId}`;
+  const collectFromContainer = (container: any) => {
+    const parsed = safeParseJson<any>(container);
+    if (!parsed) return;
 
-        const { data: byId } = await supabase
-          .from(targetTable)
-          .select(selectCols)
-          .or(filterStr)
-          .limit(1)
-          .maybeSingle();
-
-        if (byId) dbRecord = byId;
-      }
-
-      if (!dbRecord && targetTitle) {
-        const { data: byTitle } = await supabase
-          .from(targetTable)
-          .select(selectCols)
-          .ilike("title", `%${targetTitle}%`)
-          .limit(1)
-          .maybeSingle();
-
-        if (byTitle) dbRecord = byTitle;
-      }
-
-      if (dbRecord) {
-        const validSections = pickNonEmpty(dbRecord.sections, dbRecord.data);
-        return {
-          ...rawQuizItem,
-          ...dbRecord,
-          data: validSections,
-          sections: validSections,
-          is_homework: isHw
-        };
-      }
-    } catch (err) {
-      console.warn("Lỗi nạp dữ liệu đề thi:", err);
-    } finally {
-      setIsResolvingExam(false);
+    if (Array.isArray(parsed)) {
+      parsed.forEach((entry: any) => {
+        if (!entry || typeof entry !== "object") return;
+        if (Array.isArray(entry.questions)) {
+          entry.questions.forEach((q: any) => {
+            if (q && typeof q === "object" && !seenRefs.has(q)) {
+              seenRefs.add(q);
+              flat.push(q);
+            }
+          });
+        } else if (Array.isArray(entry.sections)) {
+          collectFromContainer(entry.sections);
+        } else if (!seenRefs.has(entry)) {
+          seenRefs.add(entry);
+          flat.push(entry);
+        }
+      });
+      return;
     }
 
-    return {
-      ...rawQuizItem,
-      is_homework: isHw
-    };
-  }, []);
-
-  const handleOpenExamEntry = async (quizItem: any, isHomeworkFlag: boolean) => {
-    const resolved = await resolveFullExamData(quizItem, isHomeworkFlag);
-    setSelectedQuizForEntry(resolved);
-    setIsEntryHomework(isHomeworkFlag);
-    setIsEntryModalOpen(true);
+    if (typeof parsed === "object") {
+      if (Array.isArray(parsed.sections)) collectFromContainer(parsed.sections);
+      if (Array.isArray(parsed.questions)) collectFromContainer(parsed.questions);
+    }
   };
 
-  const handlePrintSheetForQuiz = async (quizItem: any, isHomeworkFlag: boolean) => {
-    const resolved = await resolveFullExamData(quizItem, isHomeworkFlag);
-    openPrintableDynamicAnswerSheet({
-      ...resolved,
-      examTitle:
-        resolved?.title || (isHomeworkFlag ? "Bài tập về nhà" : "Đề kiểm tra định kỳ"),
-      studentSbd: studentAutoSbd,
-      studentName: fallbackProfile.full_name || ""
-    });
+  for (const src of sources) {
+    collectFromContainer(src);
+    if (flat.length > 0) break;
+  }
+
+  return flat;
+}
+
+/** Gom đầy đủ mediaMap từ cấp đề thi, exam.data (nếu dạng object) và từng section (tương thích đề HSA nhiều phần). */
+function resolveExamMediaMap(exam: any): Record<string, string> {
+  const merged: Record<string, string> = {};
+  const assignMap = (raw: unknown) => {
+    const parsed = safeParseJson<Record<string, string>>(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      Object.assign(merged, parsed);
+    }
   };
 
-  const handlePaperScanCompleted = useCallback(
-    (attemptRecord: ExamAttempt) => {
-      const scannedExam = activePaperScanExam;
-      setActivePaperScanExam(null);
-      loadStudentAttemptsFromStorage();
-      if (attemptRecord && scannedExam) {
-        setReviewingPaperAttempt({
-          attempt: attemptRecord,
-          exam: scannedExam
+  assignMap(exam?.media_map);
+  assignMap(exam?.mediaMap);
+
+  const parsedData = safeParseJson<any>(exam?.data);
+  if (parsedData && typeof parsedData === "object") {
+    if (!Array.isArray(parsedData)) {
+      assignMap(parsedData.media_map);
+      assignMap(parsedData.mediaMap);
+      if (Array.isArray(parsedData.sections)) {
+        parsedData.sections.forEach((sec: any) => {
+          assignMap(sec?.media_map);
+          assignMap(sec?.mediaMap);
         });
       }
-    },
-    [activePaperScanExam, loadStudentAttemptsFromStorage]
+    } else {
+      parsedData.forEach((entry: any) => {
+        assignMap(entry?.media_map);
+        assignMap(entry?.mediaMap);
+      });
+    }
+  }
+
+  const parsedSections = safeParseJson<any>(exam?.sections);
+  if (Array.isArray(parsedSections)) {
+    parsedSections.forEach((sec: any) => {
+      assignMap(sec?.media_map);
+      assignMap(sec?.mediaMap);
+    });
+  }
+
+  return merged;
+}
+
+/** Chuẩn hóa đáp án để so sánh (chuỗi hoa, bỏ khoảng trắng; mảng/đối tượng -> JSON). */
+function normalizeAnswerValue(v: any): string {
+  if (v === undefined || v === null) return "";
+  if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+    return String(v).trim().toUpperCase();
+  }
+  try {
+    return JSON.stringify(v).toUpperCase();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Tính danh sách số thứ tự câu làm sai từ bài làm tốt nhất (hỗ trợ cả bài giấy OMR lẫn bài thi trực tuyến).
+ * Trả về undefined nếu chưa có đủ dữ liệu.
+ */
+function computeWrongQuestionNumbers(exam: any, attempt: any): number[] | undefined {
+  if (!attempt) return undefined;
+
+  // 1. Ưu tiên bóc chính xác từ dữ liệu chấm OMR nếu lượt làm bài là nộp phiếu giấy
+  if (attempt?.omr_raw_data && exam) {
+    try {
+      const graded = gradeOMRSubmission(attempt.omr_raw_data, exam);
+      if (Array.isArray(graded?.questionDetails) && graded.questionDetails.length > 0) {
+        return graded.questionDetails
+          .filter((d) => d.status !== "correct")
+          .map((d) => Number(d.questionOrder))
+          .filter((n) => !isNaN(n) && n > 0);
+      }
+    } catch {}
+  }
+
+  // 2. So khớp trực tiếp đối với bài làm trực tuyến
+  const questions = extractFlatQuestionsFromExam(exam);
+  if (questions.length === 0) return undefined;
+
+  let answers: any = attempt?.answers ?? attempt?.studentAnswers ?? attempt?.student_answers;
+  if (typeof answers === "string") {
+    try {
+      answers = JSON.parse(answers);
+    } catch {
+      answers = undefined;
+    }
+  }
+  if (!answers || typeof answers !== "object") return undefined;
+
+  const wrong: number[] = [];
+  let comparable = 0;
+
+  questions.forEach((q: any, idx: number) => {
+    const number =
+      Number(q?.ai_lesson?.questionNumber ?? q?.questionNumber ?? q?.question_number ?? q?.number) ||
+      idx + 1;
+    const correctRaw =
+      q?.correctAnswer ?? q?.correct_answer ?? q?.answer ?? q?.correct ?? q?.key;
+    const correct = normalizeAnswerValue(correctRaw);
+    if (!correct) return;
+
+    let studentRaw: any;
+    if (Array.isArray(answers)) {
+      const entry = answers[idx];
+      studentRaw =
+        entry && typeof entry === "object" && !Array.isArray(entry)
+          ? entry.answer ?? entry.selected ?? entry.value
+          : entry;
+    } else {
+      studentRaw =
+        answers[q?.id] ??
+        answers[String(q?.id)] ??
+        answers[number] ??
+        answers[String(number)] ??
+        answers[idx];
+    }
+
+    comparable += 1;
+    if (normalizeAnswerValue(studentRaw) !== correct) wrong.push(number);
+  });
+
+  return comparable > 0 ? wrong : undefined;
+}
+
+/**
+ * Bóc tách toàn bộ bài giảng AI thật của đề thi từ:
+ * 1) `sections[].questions[].ai_lesson` / `aiLesson` (hoặc `exam.data` / `exam.questions`)
+ * 2) `exam.aiLessons` / `exam.ai_lessons` (hỗ trợ cả mảng lẫn object map theo questionId)
+ * Trả về `undefined` khi đề thi chưa có bất kỳ bài giảng AI nào (để chỉ lúc đó mới fallback DEMO_AI_LESSONS).
+ */
+function resolveAiLessons(exam: any): AiQuestionLesson[] | undefined {
+  const flatQuestions = extractFlatQuestionsFromExam(exam);
+  const extracted: { order: number; lesson: AiQuestionLesson }[] = [];
+  const seenQuestionIds = new Set<string>();
+
+  const normalizeLessonRecord = (
+    rawCandidate: unknown,
+    fallbackNumber: number,
+    fallbackId?: string,
+    questionObj?: any
+  ): AiQuestionLesson | null => {
+    const rawLesson = safeParseJson<any>(rawCandidate);
+    if (!rawLesson || typeof rawLesson !== "object") return null;
+    if (!Array.isArray(rawLesson.steps) || rawLesson.steps.length === 0) return null;
+
+    const qNum =
+      Number(
+        rawLesson.questionNumber ??
+          rawLesson.question_number ??
+          questionObj?.questionNumber ??
+          questionObj?.question_number ??
+          questionObj?.number
+      ) || fallbackNumber;
+
+    const qId = String(
+      rawLesson.questionId ?? rawLesson.question_id ?? questionObj?.id ?? fallbackId ?? `q-${qNum}`
+    ).trim();
+
+    const fallbackPrompt = String(
+      questionObj?.prompt_html ??
+        questionObj?.content ??
+        questionObj?.question_html ??
+        questionObj?.question ??
+        questionObj?.promptHtml ??
+        questionObj?.prompt ??
+        questionObj?.text ??
+        ""
+    ).trim();
+
+    return {
+      ...rawLesson,
+      questionId: qId,
+      questionNumber: qNum,
+      questionLabel: String(rawLesson.questionLabel || rawLesson.question_label || `Câu ${qNum}`).trim(),
+      promptHtml: String(rawLesson.promptHtml || rawLesson.prompt_html || fallbackPrompt),
+      totalDurationMs:
+        Number(rawLesson.totalDurationMs ?? rawLesson.total_duration_ms) ||
+        Math.max(
+          3000,
+          ...rawLesson.steps.map((st: any) => Number(st?.endMs ?? st?.end_ms) || 0)
+        )
+    } as AiQuestionLesson;
+  };
+
+  flatQuestions.forEach((q: any, idx: number) => {
+    const rawLesson = q?.ai_lesson ?? q?.aiLesson;
+    const normalized = normalizeLessonRecord(rawLesson, idx + 1, q?.id, q);
+    if (!normalized) return;
+
+    const sortOrder =
+      typeof q?.order_index === "number"
+        ? q.order_index
+        : typeof q?.orderIndex === "number"
+          ? q.orderIndex
+          : normalized.questionNumber;
+
+    if (!seenQuestionIds.has(normalized.questionId)) {
+      seenQuestionIds.add(normalized.questionId);
+      extracted.push({ order: sortOrder, lesson: normalized });
+    }
+  });
+
+  if (extracted.length > 0) {
+    extracted.sort((a, b) => a.order - b.order);
+    return extracted.map((x) => x.lesson);
+  }
+
+  const parsedTop = safeParseJson<any>(exam?.aiLessons ?? exam?.ai_lessons);
+  if (Array.isArray(parsedTop) && parsedTop.length > 0) {
+    const list: AiQuestionLesson[] = [];
+    parsedTop.forEach((item, idx) => {
+      const normalized = normalizeLessonRecord(item, idx + 1);
+      if (normalized && !seenQuestionIds.has(normalized.questionId)) {
+        seenQuestionIds.add(normalized.questionId);
+        list.push(normalized);
+      }
+    });
+    if (list.length > 0) {
+      list.sort((a, b) => a.questionNumber - b.questionNumber);
+      return list;
+    }
+  } else if (parsedTop && typeof parsedTop === "object") {
+    const list: AiQuestionLesson[] = [];
+    Object.entries(parsedTop).forEach(([key, val], idx) => {
+      const normalized = normalizeLessonRecord(val, idx + 1, key);
+      if (normalized && !seenQuestionIds.has(normalized.questionId)) {
+        seenQuestionIds.add(normalized.questionId);
+        list.push(normalized);
+      }
+    });
+    if (list.length > 0) {
+      list.sort((a, b) => a.questionNumber - b.questionNumber);
+      return list;
+    }
+  }
+
+  return undefined;
+}
+
+export default function PracticeExamWorkspace({
+  exam,
+  profile,
+  attempts = [],
+  onBack,
+  onRetake,
+  onViewFile,
+  onReviewAttempt
+}: PracticeExamWorkspaceProps) {
+  const [localAttempts, setLocalAttempts] = useState<any[]>(attempts);
+  const [isPaperScanModalOpen, setIsPaperScanModalOpen] = useState<boolean>(false);
+  const [paperReviewAttempt, setPaperReviewAttempt] = useState<ExamAttempt | null>(null);
+
+  // State kết nối Deep-Link từ PaperReviewView / thanh câu sai nhảy thẳng vào HomeworkVideoPlayer
+  const [targetAiQuestionNumber, setTargetAiQuestionNumber] = useState<number | null>(null);
+  const [playerJumpKey, setPlayerJumpKey] = useState<number>(0);
+  const playerSectionRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setLocalAttempts(attempts);
+  }, [attempts]);
+
+  const getSafeTimestamp = (att: any): number => {
+    const raw = att?.submittedAt || att?.createdAt || att?.created_at;
+    if (!raw) return 0;
+    const t = new Date(raw).getTime();
+    return isNaN(t) ? 0 : t;
+  };
+
+  const sortedAttempts = useMemo(() => {
+    return [...localAttempts].sort((a, b) => getSafeTimestamp(b) - getSafeTimestamp(a));
+  }, [localAttempts]);
+
+  const maxScore = useMemo(() => {
+    if (localAttempts.length === 0) return 0;
+    return Math.max(...localAttempts.map((a) => Number(a?.score ?? a?.points ?? 0)));
+  }, [localAttempts]);
+
+  const bestAttempt = useMemo(() => {
+    if (sortedAttempts.length === 0) return null;
+    let best = sortedAttempts[0];
+    for (const att of sortedAttempts) {
+      const sc = Number(att?.score ?? att?.points ?? 0);
+      const bestSc = Number(best?.score ?? best?.points ?? 0);
+      if (sc > bestSc) {
+        best = att;
+      }
+    }
+    return best;
+  }, [sortedAttempts]);
+
+  const wrongQuestionNumbers = useMemo(
+    () => computeWrongQuestionNumbers(exam, bestAttempt),
+    [exam, bestAttempt]
   );
 
-  if (activeDigitalExam) {
-    return (
-      <DigitalAnswerSheetView
-        exam={activeDigitalExam}
-        profile={fallbackProfile}
-        isHomework={isEntryHomework}
-        onBack={() => setActiveDigitalExam(null)}
-        onSubmitted={(attemptRecord) => {
-          const targetEx = activeDigitalExam;
-          setActiveDigitalExam(null);
-          loadStudentAttemptsFromStorage();
-          setReviewingPaperAttempt({
-            attempt: attemptRecord,
-            exam: targetEx
-          });
-        }}
-      />
-    );
-  }
+  const aiLessons = useMemo(() => resolveAiLessons(exam), [exam]);
+  const hasRealAiLessons = Boolean(aiLessons && aiLessons.length > 0);
+  const isUsingDemoAiLessons = !hasRealAiLessons;
+  const mediaMap = useMemo<Record<string, string>>(() => resolveExamMediaMap(exam), [exam]);
 
-  if (reviewingPaperAttempt) {
+  const wrongQuestionsWithAi = useMemo(() => {
+    if (!aiLessons || aiLessons.length === 0 || !wrongQuestionNumbers || wrongQuestionNumbers.length === 0) {
+      return [] as AiQuestionLesson[];
+    }
+    const wrongSet = new Set(wrongQuestionNumbers);
+    return aiLessons.filter((l) => wrongSet.has(l.questionNumber));
+  }, [aiLessons, wrongQuestionNumbers]);
+
+  const formatAttemptDuration = (att: any) => {
+    if (att?.submission_type === "paper") return "Trên giấy";
+    const sec = Number(att?.completionTime || att?.durationSeconds || att?.duration_seconds || 0);
+    if (sec && !isNaN(sec) && sec > 0) {
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      if (m === 0) return s + "s";
+      return m + "p " + s + "s";
+    }
+    if (att?.timeSpent || att?.time_spent) {
+      return String(att.timeSpent || att.time_spent);
+    }
+    return "15p";
+  };
+
+  const formatAttemptDate = (att: any) => {
+    const ts = getSafeTimestamp(att);
+    if (!ts) return "Mới nộp";
+    return new Date(ts).toLocaleDateString("vi-VN", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric"
+    });
+  };
+
+  const handleTriggerReview = (att: any) => {
+    if (!att) return;
+    if (att.submission_type === "paper" || att.paper_scan_url || att.omr_raw_data) {
+      setPaperReviewAttempt(att);
+    } else if (onReviewAttempt) {
+      onReviewAttempt(att);
+    } else {
+      setPaperReviewAttempt(att);
+    }
+  };
+
+  const attachmentsList = useMemo(() => resolveExamAttachments(exam), [exam]);
+  const hasCompletedAtLeastOnce = localAttempts.length > 0;
+  const videoUrl = String(
+    exam?.solutionVideoUrl ||
+      exam?.solution_video_url ||
+      exam?.videoUrl ||
+      exam?.video_url ||
+      exam?.youtubeUrl ||
+      exam?.youtube_url ||
+      ""
+  ).trim();
+  const embedSrc = formatEmbedUrl(videoUrl);
+  const canViewFile = exam.allowViewFile !== false;
+  const durationMinutes = exam.duration_minutes || 90;
+
+  const [playerMode, setPlayerMode] = useState<"ai_board" | "youtube">(
+    hasRealAiLessons ? "ai_board" : embedSrc ? "youtube" : "ai_board"
+  );
+
+  useEffect(() => {
+    setPlayerMode(hasRealAiLessons ? "ai_board" : embedSrc ? "youtube" : "ai_board");
+  }, [exam?.id, embedSrc, hasRealAiLessons]);
+
+  const handleWatchAiQuestion = useCallback((qNum: number) => {
+    setPaperReviewAttempt(null);
+    setPlayerMode("ai_board");
+    setTargetAiQuestionNumber(qNum);
+    setPlayerJumpKey((k) => k + 1);
+  }, []);
+
+  // Tự động cuộn mượt lên khung trình phát mỗi khi học sinh bấm nhảy câu
+  useEffect(() => {
+    if (playerJumpKey > 0 && !paperReviewAttempt) {
+      const timer = setTimeout(() => {
+        playerSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 80);
+      return () => clearTimeout(timer);
+    }
+  }, [playerJumpKey, paperReviewAttempt]);
+
+  if (paperReviewAttempt) {
     return (
       <PaperReviewView
-        attempt={reviewingPaperAttempt.attempt}
-        exam={reviewingPaperAttempt.exam}
-        profile={fallbackProfile}
-        onBack={() => setReviewingPaperAttempt(null)}
+        attempt={paperReviewAttempt}
+        exam={exam}
+        profile={profile}
+        onBack={() => setPaperReviewAttempt(null)}
+        onWatchAiQuestion={handleWatchAiQuestion}
       />
     );
   }
 
-  const totalHomeworkCount = quizHomeworks.length + driveHomeworks.length;
-  const totalTestCount = quizTests.length + driveTests.length;
-
   return (
-    <div className="fixed inset-0 z-[100] bg-[#F1F5F9] antialiased text-slate-800 tracking-tight flex flex-col overflow-hidden">
-      {/* 1. HEADER 3 PHẦN CÂN ĐỐI — TIÊU ĐỀ BÀI HỌC NỔI BẬT Ở CHÍNH GIỮA */}
-      <header className="h-15 sm:h-16 bg-white border-b border-slate-200/90 flex items-center justify-between gap-3 px-3.5 sm:px-6 shrink-0 z-20">
-        <div className="flex items-center shrink-0">
+    <motion.div
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: -8 }}
+      transition={{ duration: 0.2, ease: "easeOut" }}
+      className="fixed inset-0 z-[100] bg-[#F1F5F9] font-sans antialiased text-slate-800 flex flex-col overflow-hidden text-left"
+    >
+      {/* 1. HEADER 3 CỘT CÂN ĐỐI & TIÊU ĐỀ ĐỀ THI NỔI BẬT Ở CHÍNH GIỮA */}
+      <header className="h-16 bg-white border-b border-slate-200/90 flex items-center justify-between gap-3 px-4 sm:px-6 shrink-0 z-10">
+        <div className="shrink-0">
           <button
             type="button"
-            onClick={onBackToCatalog}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200/90 bg-white hover:bg-[#F8FAFC] transition text-xs font-semibold text-slate-700 cursor-pointer shrink-0"
+            onClick={onBack}
+            className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200/90 bg-[#F8FAFC] hover:bg-white transition text-xs font-semibold text-slate-700 cursor-pointer"
           >
-            <ArrowLeft className="w-3.5 h-3.5 text-slate-500" />
-            <span>Quay lại</span>
+            <ArrowLeft className="w-4 h-4 text-slate-500" />
+            <span className="hidden sm:inline">Quay lại kho đề</span>
+            <span className="sm:hidden">Quay lại</span>
           </button>
         </div>
 
-        <div className="flex items-center justify-center gap-1.5 min-w-0">
-  <SeasonalHeaderAccent />
-          <h1 className="text-base sm:text-lg font-bold text-slate-900 truncate">
-            {lesson?.title || "Chi tiết bài học"}
-          </h1>
-          <p className="text-[11px] font-medium text-slate-500 truncate mt-0.5">
-            Chương trình học • {lesson?.format || "Zoom"} • {lesson?.duration || 45} phút
+        <div className="flex-1 text-center px-2 min-w-0">
+          <div className="flex items-center justify-center gap-1.5 min-w-0">
+            <SeasonalHeaderAccent />
+            <h1
+              className="text-base sm:text-lg font-bold text-slate-900 tracking-tight truncate"
+              title={exam.title}
+            >
+              {exam.title}
+            </h1>
+          </div>
+          <p className="text-[11px] text-slate-500 font-normal truncate mt-0.5">
+            Kho Luyện đề • {exam.category || "Luyện đề"} • {durationMinutes} phút
           </p>
         </div>
-        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-          {isResolvingExam && (
-            <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 text-[#1D4ED8] border border-blue-200 text-[11px] font-semibold">
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              Đang nạp...
-            </span>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setIsAiDrawerOpen((prev) => !prev)}
-            className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border text-xs font-semibold transition cursor-pointer ${
-              isAiDrawerOpen
-                ? "bg-[#1D4ED8] text-white border-[#1D4ED8]"
-                : "bg-[#F8FAFC] hover:bg-blue-50/50 text-slate-700 hover:text-[#1D4ED8] border-slate-200/90"
-            }`}
-          >
-            <Sparkles
-              className={`w-3.5 h-3.5 ${isAiDrawerOpen ? "text-white" : "text-[#1D4ED8]"}`}
-            />
-            <span className="hidden sm:inline">Gia sư AI</span>
-          </button>
-
-          <div className="text-right hidden sm:block">
-            <p className="text-xs font-semibold text-slate-800 leading-tight">
-              {profile?.full_name || "Học sinh"}
-            </p>
-            <p className="text-[10px] font-medium text-slate-500 uppercase">
-              {profile?.grade || "Lớp 12"} • SBD: {studentAutoSbd}
-            </p>
-          </div>
-          <div className="w-8 h-8 rounded-full bg-[#1D4ED8] text-white flex items-center justify-center text-xs font-semibold">
-            {profile?.full_name ? profile.full_name.charAt(0).toUpperCase() : "T"}
+        <div className="shrink-0 flex items-center gap-2.5">
+          <span className="text-xs font-semibold text-slate-700 hidden md:block max-w-[140px] truncate">
+            {profile?.full_name || "Học sinh"}
+          </span>
+          <div className="w-8 h-8 rounded-full bg-[#1D4ED8] text-white flex items-center justify-center text-xs font-bold">
+            {profile?.full_name ? profile.full_name.charAt(0).toUpperCase() : "U"}
           </div>
         </div>
       </header>
 
-      {/* 2. KHÔNG GIAN HỌC TẬP CHÍNH (2 CỘT: TRÁI 8 - PHẢI 4) */}
-      <main className="flex-1 overflow-y-auto custom-scrollbar p-3.5 sm:p-5 lg:p-6">
-        <div className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
-          {/* CỘT TRÁI (8 CỘT): VIDEO BÀI GIẢNG & THÔNG TIN BUỔI HỌC */}
-          <div className="lg:col-span-8 space-y-4 text-left">
-            <div className="bg-white p-1 rounded-xl border border-slate-200/90 flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setVideoTab("lecture")}
-                className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-2 cursor-pointer ${
-                  videoTab === "lecture"
-                    ? "bg-[#1D4ED8] text-white"
-                    : "bg-white text-slate-600 hover:bg-[#F8FAFC] hover:text-slate-900"
-                }`}
-              >
-                <Video className="w-3.5 h-3.5" />
-                <span>Video Bài Giảng Lý Thuyết</span>
-                <span
-                  className={`px-1.5 py-0.2 rounded text-[10px] font-semibold ${
-                    videoTab === "lecture"
-                      ? "bg-white/20 text-white"
-                      : "bg-slate-100 text-slate-600"
-                  }`}
+      {/* 2. KHU VỰC NỘI DUNG CHÍNH — THEATER MODE (PLAYER FULL-WIDTH PHÍA TRÊN + 2 THẺ NGANG PHÍA DƯỚI) */}
+      <main className="flex-1 overflow-y-auto custom-scrollbar p-4 sm:p-6">
+        <div className="max-w-7xl mx-auto space-y-5">
+          {/* KHỐI TRÊN (THEATER MODE FULL-WIDTH): BẢNG GIẢNG AI / VIDEO CHỮA ĐỀ */}
+          <div ref={playerSectionRef} className="w-full space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {embedSrc && (
+                <div
+                  className="inline-flex p-1 rounded-xl bg-white border border-slate-200/90 gap-1"
+                  role="tablist"
+                  aria-label="Chế độ chữa đề"
                 >
-                  {lectureVideos.length}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setVideoTab("homework_solution")}
-                className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-2 cursor-pointer ${
-                  videoTab === "homework_solution"
-                    ? "bg-[#1D4ED8] text-white"
-                    : "bg-white text-slate-600 hover:bg-[#F8FAFC] hover:text-slate-900"
-                }`}
-              >
-                <PenTool className="w-3.5 h-3.5" />
-                <span>Video Chữa Chi Tiết BTVN</span>
-                <span
-                  className={`px-1.5 py-0.2 rounded text-[10px] font-semibold ${
-                    videoTab === "homework_solution"
-                      ? "bg-white/20 text-white"
-                      : "bg-slate-100 text-slate-600"
-                  }`}
-                >
-                  {homeworkSolutionVideos.length}
-                </span>
-              </button>
-            </div>
-
-            {/* KHUNG VIDEO IFRAME NGUYÊN BẢN MƯỢT MÀ */}
-            {currentEmbedUrl ? (
-              <div className="space-y-2">
-                <div className="aspect-video w-full bg-black rounded-xl overflow-hidden border border-slate-200/90">
-                  <iframe
-                    src={currentEmbedUrl}
-                    className="w-full h-full border-0"
-                    allowFullScreen
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                    title={currentPlayingVideo?.title || "Video bài học"}
-                  />
-                </div>
-
-                {/* Thanh thao tác nhỏ gọn ngay dưới khung video */}
-                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-                  <span className="text-[11px] text-slate-500 font-medium">
-                    Cắt ảnh đoạn bài giảng (Win + Shift + S) rồi nhấn Ctrl + V dán vào khung chat
-                  </span>
                   <button
                     type="button"
-                    onClick={() => setIsAiDrawerOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50/50 text-[#1D4ED8] border border-slate-200/90 text-xs font-semibold transition cursor-pointer shrink-0"
+                    role="tab"
+                    aria-selected={playerMode === "ai_board"}
+                    onClick={() => setPlayerMode("ai_board")}
+                    className={
+                      "px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer " +
+                      (playerMode === "ai_board"
+                        ? "bg-[#1D4ED8] text-white"
+                        : "text-slate-600 hover:bg-[#F8FAFC]")
+                    }
                   >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Hỏi Gia sư AI</span>
+                    Bảng giảng AI từng bước
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={playerMode === "youtube"}
+                    onClick={() => setPlayerMode("youtube")}
+                    className={
+                      "px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer " +
+                      (playerMode === "youtube"
+                        ? "bg-[#1D4ED8] text-white"
+                        : "text-slate-600 hover:bg-[#F8FAFC]")
+                    }
+                  >
+                    Video YouTube chữa đề
                   </button>
                 </div>
+              )}
+
+              {!(embedSrc && playerMode === "youtube") &&
+                (isUsingDemoAiLessons ? (
+                  <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-white border border-slate-200/90 text-[11px] font-medium text-slate-600">
+                    Bản xem thử minh họa (3 câu Toán 12 mẫu)
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-blue-50 border border-blue-200 text-[11px] font-semibold text-[#1D4ED8]">
+                    {"Bài giảng AI của đề: " + (aiLessons?.length ?? 0) + " câu"}
+                  </span>
+                ))}
+            </div>
+
+            {embedSrc && playerMode === "youtube" ? (
+              <div className="bg-slate-100/80 border border-slate-200/90 rounded-xl overflow-hidden aspect-video max-h-[600px] w-full mx-auto">
+                <iframe
+                  src={embedSrc}
+                  className="w-full h-full border-0"
+                  allowFullScreen
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  title={"Video chữa bài: " + exam.title}
+                />
               </div>
             ) : (
-              <div className="bg-white border border-slate-200/90 rounded-xl py-8 px-6 flex flex-col sm:flex-row items-center gap-4 text-center sm:text-left">
-                <div className="w-11 h-11 rounded-xl bg-[#F8FAFC] border border-slate-200/90 text-[#1D4ED8] flex items-center justify-center shrink-0">
-                  {videoTab === "lecture" ? (
-                    <Video className="w-5 h-5" />
-                  ) : (
-                    <PenTool className="w-5 h-5" />
-                  )}
+              <div className="w-full">
+                <HomeworkVideoPlayer
+                  examTitle={exam.title}
+                  lessons={hasRealAiLessons ? aiLessons : undefined}
+                  wrongQuestionNumbers={wrongQuestionNumbers}
+                  mediaMap={mediaMap}
+                  initialQuestionNumber={targetAiQuestionNumber ?? undefined}
+                  jumpSignal={playerJumpKey}
+                />
+              </div>
+            )}
+
+            {/* Thanh nhảy nhanh các câu làm sai đã có bài giảng AI */}
+            {wrongQuestionsWithAi.length > 0 && (
+              <div className="bg-white p-4 rounded-xl border border-slate-200/90 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                    {"Chữa nhanh các câu bạn làm sai (" + wrongQuestionsWithAi.length + " câu)"}
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    Bấm vào câu để nhảy thẳng đến lời giảng
+                  </span>
                 </div>
-                <div className="min-w-0">
-                  <h3 className="font-semibold text-sm text-slate-800">
-                    {videoTab === "lecture"
-                      ? "Chưa có video bài giảng lý thuyết"
-                      : "Chưa có video chữa chi tiết bài tập về nhà"}
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                    {videoTab === "lecture"
-                      ? "Nội dung video đang được giáo viên cập nhật. Bạn có thể xem tài liệu hoặc làm bài tập ở cột bên phải."
-                      : "Video chữa chi tiết BTVN sẽ hiển thị tại đây ngay khi giáo viên đăng tải."}
-                  </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {wrongQuestionsWithAi.map((qLesson) => (
+                    <button
+                      key={qLesson.questionId}
+                      type="button"
+                      onClick={() => handleWatchAiQuestion(qLesson.questionNumber)}
+                      className={
+                        "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition cursor-pointer " +
+                        (targetAiQuestionNumber === qLesson.questionNumber &&
+                        playerMode === "ai_board"
+                          ? "bg-[#1D4ED8] text-white border-[#1D4ED8]"
+                          : "bg-[#F8FAFC] hover:bg-blue-50 text-slate-700 hover:text-[#1D4ED8] border-slate-200/90")
+                      }
+                    >
+                      <Play className="w-3 h-3 fill-current" />
+                      <span>{qLesson.questionLabel}</span>
+                    </button>
+                  ))}
                 </div>
               </div>
             )}
 
-            {activeTabVideos.length > 1 && (
-              <div className="bg-white p-3.5 rounded-xl border border-slate-200/90 space-y-2">
-                <h4 className="text-[10px] font-bold uppercase text-slate-400 tracking-wider flex items-center gap-1.5">
-                  <Layers className="w-3.5 h-3.5 text-slate-400" /> Danh sách các phần video (
-                  {activeTabVideos.length})
-                </h4>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {activeTabVideos.map((vid, idx) => {
-                    const isSelected =
-                      (videoTab === "lecture" ? selectedLectureIdx : selectedSolutionIdx) === idx;
-                    return (
-                      <button
-                        key={vid.id || idx}
-                        type="button"
-                        onClick={() => {
-                          if (videoTab === "lecture") setSelectedLectureIdx(idx);
-                          else setSelectedSolutionIdx(idx);
-                        }}
-                        className={`p-2.5 rounded-lg border text-left transition flex items-center justify-between gap-2 cursor-pointer ${
-                          isSelected
-                            ? "bg-blue-50 border-[#1D4ED8] text-[#1D4ED8]"
-                            : "bg-[#F8FAFC] border-slate-200/90 hover:bg-slate-100 text-slate-700"
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <Play
-                            className={`w-3 h-3 shrink-0 ${
-                              isSelected ? "fill-current" : "text-slate-400"
-                            }`}
-                          />
-                          <span className="text-xs font-semibold truncate">
-                            {vid.title || `Phần ${idx + 1}`}
-                          </span>
-                        </div>
-                        {isSelected && (
-                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white text-[#1D4ED8] border border-blue-200 shrink-0">
-                            Đang phát
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            <div className="bg-white p-4 sm:p-5 rounded-xl border border-slate-200/90 space-y-2.5">
+            <div className="bg-white p-5 rounded-xl border border-slate-200/90 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="px-2 py-0.5 rounded bg-[#F8FAFC] text-slate-700 border border-slate-200/90 text-[10px] font-semibold uppercase tracking-wider">
-                    {lesson?.format || "Zoom"}
+                  <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-lg bg-blue-50 text-[#1D4ED8] border border-blue-200">
+                    {exam.category || "Luyện đề"}
                   </span>
-                  {lesson?.target_mode && (
-                    <span className="px-2 py-0.5 rounded bg-[#F8FAFC] text-slate-700 border border-slate-200/90 text-[10px] font-semibold uppercase tracking-wider">
-                      {lesson.target_mode === "online"
-                        ? "Lớp Online"
-                        : lesson.target_mode === "offline"
-                          ? "Lớp Offline"
-                          : "Toàn khóa"}
-                    </span>
-                  )}
-                  <span className="text-xs text-slate-500 font-medium flex items-center gap-1">
-                    <Clock className="w-3.5 h-3.5 text-slate-400" /> {lesson?.duration || 45} phút
+                  <span className="text-xs text-slate-500 flex items-center gap-1">
+                    <Clock className="w-3.5 h-3.5 text-slate-400" />
+                    <span>{durationMinutes} phút làm bài</span>
                   </span>
                 </div>
 
-                {currentPlayingVideo?.url && (
-                  <a
-                    href={currentPlayingVideo.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#1D4ED8] hover:text-blue-800 transition"
+                {bestAttempt && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleTriggerReview(bestAttempt);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-50 text-[#1D4ED8] hover:bg-blue-100/70 border border-blue-200 text-xs font-semibold transition cursor-pointer"
                   >
-                    <span>Mở link gốc</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>Đối chiếu bài làm</span>
+                  </button>
                 )}
               </div>
 
-              <h2 className="text-sm sm:text-base font-bold text-slate-900 tracking-tight">
-                {lesson?.title}
+              <h2 className="text-base font-bold text-slate-900 tracking-tight">
+                {"Hướng dẫn chữa chi tiết: " + exam.title}
               </h2>
-
-              {lesson?.description ? (
-                <p className="text-xs text-slate-600 leading-relaxed font-normal whitespace-pre-wrap">
-                  {lesson.description}
-                </p>
-              ) : (
-                <p className="text-xs text-slate-400 italic">
-                  Bài học thuộc chuyên đề trọng tâm ôn thi Tốt nghiệp THPT và Đánh giá Năng lực TCT.
-                </p>
-              )}
+              <p className="text-xs text-slate-500 leading-relaxed">
+                Theo dõi bài giảng chữa chi tiết để tổng hợp lại phương pháp giải các câu hỏi sai.
+                Bạn có thể tải file đề về tự làm hoặc nộp phiếu giấy bằng tính năng Quét phiếu OMR.
+              </p>
             </div>
           </div>
 
-          {/* CỘT PHẢI (4 CỘT): 3 KHỐI TỐI GIẢN (BTVN, ĐỀ KT ĐỊNH KỲ, TÀI LIỆU HỌC TẬP) */}
-          <div className="lg:col-span-4 space-y-4 text-left">
-            {/* KHỐI 1: BÀI TẬP VỀ NHÀ (TÁCH RÕ 2 LOẠI: ĐỀ TRỰC TUYẾN/OMR & FILE TẢI VỀ) */}
-            <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200/90 space-y-3">
-              <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
-                  <PenTool className="w-3.5 h-3.5 text-[#1D4ED8]" /> Bài tập về nhà
+          {/* KHỐI DƯỚI: 2 THẺ TÀI LIỆU & LỊCH SỬ LÀM BÀI DÀN NGANG 2 CỘT */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+            {/* KHỐI 1: TÀI LIỆU & ĐỀ TẢI VỀ */}
+            <div className="bg-white p-5 rounded-xl border border-slate-200/90 space-y-3">
+              <div className="flex items-center justify-between pb-2.5 border-b border-slate-100">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 flex items-center gap-2">
+                  <FileText className="w-4 h-4 text-[#1D4ED8]" />
+                  <span>Tài liệu &amp; Đề tải về</span>
                 </h3>
-                <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-blue-50 text-[#1D4ED8]">
-                  {totalHomeworkCount}
+                <span className="text-[11px] text-slate-500">
+                  {attachmentsList.length > 0 ? `${attachmentsList.length} file` : "Mẫu in A4"}
                 </span>
               </div>
 
-              {totalHomeworkCount === 0 ? (
-                <p className="text-center text-slate-400 text-xs py-3 font-normal italic">
-                  Chưa có bài tập về nhà cho bài học này.
-                </p>
-              ) : (
-                <div className="space-y-3">
-                  {/* Loại 1: Đề làm trực tuyến / Phiếu OMR */}
-                  {quizHomeworks.length > 0 && (
-                    <div className="space-y-2">
-                      {driveHomeworks.length > 0 && (
-                        <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                          Đề làm trực tuyến / Phiếu OMR
-                        </p>
-                      )}
-                      {quizHomeworks.map((hw: any, idx: number) => {
-                        const bestHwAttempt = findBestAttemptForQuizItem(hw);
-                        const isPaperDone =
-                          bestHwAttempt?.submission_type === "paper" ||
-                          Boolean(bestHwAttempt?.paper_scan_url) ||
-                          Boolean(bestHwAttempt?.omr_raw_data);
+              <div className="space-y-2">
+                {attachmentsList.length > 0 ? (
+                  attachmentsList.map((doc) => {
+                    const isAnswerKeyFile = isAnswerKeyAttachment(doc.title);
 
-                        return (
-                          <div
-                            key={hw.id || idx}
-                            className="p-3 rounded-xl border border-slate-200/90 bg-[#F8FAFC] hover:bg-white transition-all space-y-2"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <h4 className="font-semibold text-xs text-slate-800 line-clamp-1">
-                                {hw.title || `BTVN Phần ${idx + 1}`}
-                              </h4>
-                              {bestHwAttempt ? (
-                                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-50 text-[#1D4ED8] border border-blue-200 shrink-0 flex items-center gap-1">
-                                  <CheckCircle2 className="w-3 h-3" />
-                                  {Number(
-                                    bestHwAttempt.score ?? bestHwAttempt.points ?? 0
-                                  ).toFixed(1)}
-                                  đ
-                                </span>
-                              ) : (
-                                <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-600 shrink-0">
-                                  Trắc nghiệm
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="space-y-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleOpenExamEntry(hw, true)}
-                                className="w-full py-2 bg-[#1D4ED8] hover:bg-blue-800 text-white rounded-lg text-xs font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer"
-                              >
-                                <Play className="w-3 h-3 fill-white" />
-                                <span>
-                                  {bestHwAttempt ? "Làm lại BTVN" : "Bắt đầu làm BTVN"}
-                                </span>
-                              </button>
-
-                              <div className="grid grid-cols-2 gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => handlePrintSheetForQuiz(hw, true)}
-                                  className="py-1.5 px-2 bg-white hover:bg-[#F8FAFC] text-slate-700 border border-slate-200/90 rounded-lg text-[11px] font-semibold transition flex items-center justify-center gap-1 cursor-pointer"
-                                  title="In phiếu trả lời A4 tương ứng với BTVN này"
-                                >
-                                  <Printer className="w-3 h-3 text-slate-500" />
-                                  <span>In phiếu giấy</span>
-                                </button>
-
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    const resolved = await resolveFullExamData(hw, true);
-                                    setIsEntryHomework(true);
-                                    setActivePaperScanExam(resolved);
-                                  }}
-                                  className="py-1.5 px-2 bg-white hover:bg-[#F8FAFC] text-slate-700 border border-slate-200/90 rounded-lg text-[11px] font-semibold transition flex items-center justify-center gap-1 cursor-pointer"
-                                  title="Chụp hoặc tải ảnh phiếu BTVN đã làm trên giấy để chấm điểm"
-                                >
-                                  <Camera className="w-3 h-3 text-slate-500" />
-                                  <span>Quét phiếu giấy</span>
-                                </button>
-                              </div>
-
-                              {bestHwAttempt && isPaperDone && (
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    const resolved = await resolveFullExamData(hw, true);
-                                    setReviewingPaperAttempt({
-                                      attempt: bestHwAttempt,
-                                      exam: resolved
-                                    });
-                                  }}
-                                  className="w-full py-1.5 bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] border border-blue-200 rounded-lg text-[11px] font-semibold transition flex items-center justify-center gap-1 cursor-pointer"
-                                >
-                                  <Eye className="w-3 h-3" /> Xem lại phiếu đã chấm (
-                                  {Number(bestHwAttempt.score).toFixed(1)}đ)
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {/* Loại 2: File đề BTVN tải về (PDF / Drive) */}
-                  {driveHomeworks.length > 0 && (
-                    <div className="space-y-1.5">
-                      {quizHomeworks.length > 0 && (
-                        <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                          File đề BTVN tải về
-                        </p>
-                      )}
-                      {driveHomeworks.map((hw: any, idx: number) => (
-                        <a
-                          key={hw.id || idx}
-                          href={hw.url || "#"}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="p-3 bg-[#F8FAFC] hover:bg-white border border-slate-200/90 hover:border-blue-200 rounded-xl transition flex items-center justify-between gap-2.5 group"
+                    if (isAnswerKeyFile && !hasCompletedAtLeastOnce) {
+                      return (
+                        <div
+                          key={doc.id}
+                          className="w-full p-3 bg-[#F8FAFC] border border-slate-200/90 rounded-lg opacity-85 flex items-center justify-between gap-3 select-none"
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
-                            <FileText className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+                            <Lock className="w-4 h-4 text-slate-400 shrink-0" />
                             <div className="min-w-0">
-                              <p className="text-xs font-semibold text-slate-800 group-hover:text-[#1D4ED8] truncate">
-                                {hw.title || `File BTVN ${idx + 1}`}
-                              </p>
-                              <p className="text-[10px] text-slate-400 mt-0.5">
-                                File đề BTVN (PDF / Drive)
-                              </p>
-                            </div>
-                          </div>
-                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#1D4ED8] shrink-0">
-                            <span>Mở file</span>
-                            <ExternalLink className="w-3 h-3" />
-                          </span>
-                        </a>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* KHỐI 2: ĐỀ KIỂM TRA ĐỊNH KỲ (TÁCH RÕ 2 NHÓM: ĐỀ TRỰC TUYẾN & FILE TẢI VỀ) */}
-            <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200/90 space-y-3">
-              <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
-                  <Award className="w-3.5 h-3.5 text-[#1D4ED8]" /> Đề kiểm tra định kỳ
-                </h3>
-                <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-700">
-                  {totalTestCount}
-                </span>
-              </div>
-
-              {totalTestCount === 0 ? (
-                <p className="text-center text-slate-400 text-xs py-3 font-normal italic">
-                  Chưa có đề kiểm tra định kỳ.
-                </p>
-              ) : (
-                <div className="space-y-3">
-                  {/* Nhóm 1: Đề kiểm tra làm trực tuyến */}
-                  {quizTests.length > 0 && (
-                    <div className="space-y-2">
-                      {driveTests.length > 0 && (
-                        <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                          Đề kiểm tra làm trực tuyến
-                        </p>
-                      )}
-                      {quizTests.map((test: any, idx: number) => {
-                        const bestTestAttempt = findBestAttemptForQuizItem(test);
-                        const isPaperDone =
-                          bestTestAttempt?.submission_type === "paper" ||
-                          Boolean(bestTestAttempt?.paper_scan_url) ||
-                          Boolean(bestTestAttempt?.omr_raw_data);
-
-                        return (
-                          <div
-                            key={test.id || idx}
-                            className="p-3 rounded-xl border border-slate-200/90 bg-[#F8FAFC] hover:bg-white transition-all space-y-2"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <h4 className="font-semibold text-xs text-slate-800 line-clamp-1">
-                                {test.title || `Đề kiểm tra ${idx + 1}`}
-                              </h4>
-                              {bestTestAttempt ? (
-                                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-50 text-[#1D4ED8] border border-blue-200 shrink-0 flex items-center gap-1">
-                                  <CheckCircle2 className="w-3 h-3" />
-                                  {Number(
-                                    bestTestAttempt.score ?? bestTestAttempt.points ?? 0
-                                  ).toFixed(1)}
-                                  đ
-                                </span>
-                              ) : (
-                                <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-600 shrink-0">
-                                  Đề KT
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="space-y-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleOpenExamEntry(test, false)}
-                                className="w-full py-2 bg-[#1D4ED8] hover:bg-blue-800 text-white rounded-lg text-xs font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer"
-                              >
-                                <Play className="w-3 h-3 fill-white" />
-                                <span>
-                                  {bestTestAttempt ? "Thi lại Đề KT" : "Vào phòng thi kiểm tra"}
-                                </span>
-                              </button>
-
-                              <div className="grid grid-cols-2 gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => handlePrintSheetForQuiz(test, false)}
-                                  className="py-1.5 px-2 bg-white hover:bg-[#F8FAFC] text-slate-700 border border-slate-200/90 rounded-lg text-[11px] font-semibold transition flex items-center justify-center gap-1 cursor-pointer"
-                                  title="In phiếu trả lời A4 tương ứng với Đề kiểm tra này"
-                                >
-                                  <Printer className="w-3 h-3 text-slate-500" />
-                                  <span>In phiếu giấy</span>
-                                </button>
-
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    const resolved = await resolveFullExamData(test, false);
-                                    setIsEntryHomework(false);
-                                    setActivePaperScanExam(resolved);
-                                  }}
-                                  className="py-1.5 px-2 bg-white hover:bg-[#F8FAFC] text-slate-700 border border-slate-200/90 rounded-lg text-[11px] font-semibold transition flex items-center justify-center gap-1 cursor-pointer"
-                                  title="Chụp hoặc tải ảnh phiếu Đề kiểm tra đã làm trên giấy"
-                                >
-                                  <Camera className="w-3 h-3 text-slate-500" />
-                                  <span>Quét phiếu giấy</span>
-                                </button>
+                              <div className="text-xs font-semibold text-slate-500 truncate">
+                                {doc.title}
                               </div>
-
-                              {bestTestAttempt && isPaperDone && (
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    const resolved = await resolveFullExamData(test, false);
-                                    setReviewingPaperAttempt({
-                                      attempt: bestTestAttempt,
-                                      exam: resolved
-                                    });
-                                  }}
-                                  className="w-full py-1.5 bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] border border-blue-200 rounded-lg text-[11px] font-semibold transition flex items-center justify-center gap-1 cursor-pointer"
-                                >
-                                  <Eye className="w-3 h-3" /> Xem lại phiếu đã chấm (
-                                  {Number(bestTestAttempt.score).toFixed(1)}đ)
-                                </button>
-                              )}
+                              <div className="text-[11px] text-slate-400 font-normal">
+                                Hoàn thành ít nhất 1 lượt làm bài để mở khóa đáp án
+                              </div>
                             </div>
                           </div>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {/* Nhóm 2: File đề kiểm tra tải về (PDF / Drive) */}
-                  {driveTests.length > 0 && (
-                    <div className="space-y-1.5">
-                      {quizTests.length > 0 && (
-                        <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                          File đề kiểm tra tải về
-                        </p>
-                      )}
-                      {driveTests.map((test: any, idx: number) => (
-                        <a
-                          key={test.id || idx}
-                          href={test.url || "#"}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="p-3 bg-[#F8FAFC] hover:bg-white border border-slate-200/90 hover:border-blue-200 rounded-xl transition flex items-center justify-between gap-2.5 group"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <FileText className="w-4 h-4 text-[#1D4ED8] shrink-0" />
-                            <div className="min-w-0">
-                              <p className="text-xs font-semibold text-slate-800 group-hover:text-[#1D4ED8] truncate">
-                                {test.title || "File đề kiểm tra"}
-                              </p>
-                              <p className="text-[10px] text-slate-400 mt-0.5">
-                                File đề kiểm tra (PDF / Drive)
-                              </p>
-                            </div>
-                          </div>
-                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#1D4ED8] shrink-0">
-                            <span>Mở file</span>
-                            <ExternalLink className="w-3 h-3" />
+                          <span className="text-[11px] font-semibold text-slate-400 shrink-0">
+                            Đang khóa
                           </span>
-                        </a>
-                      ))}
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <a
+                        key={doc.id}
+                        href={doc.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full p-3 bg-[#F8FAFC] hover:bg-white border border-slate-200/90 rounded-lg transition flex items-center justify-between gap-3 group"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <FileText className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-slate-800 truncate group-hover:text-[#1D4ED8] transition-colors">
+                              {doc.title}
+                            </div>
+                            <div className="text-[11px] text-slate-500 font-normal truncate">
+                              {doc.subtitle}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="text-xs font-semibold text-[#1D4ED8] shrink-0 inline-flex items-center gap-1 group-hover:underline">
+                          <span>Mở file</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </span>
+                      </a>
+                    );
+                  })
+                ) : (
+                  canViewFile && (
+                    <button
+                      type="button"
+                      onClick={onViewFile}
+                      className="w-full p-3 bg-[#F8FAFC] hover:bg-white border border-slate-200/90 rounded-lg transition flex items-center justify-between gap-3 group cursor-pointer text-left"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <FileText className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-slate-800 truncate group-hover:text-[#1D4ED8] transition-colors">
+                            {"File đề: " + exam.title}
+                          </div>
+                          <div className="text-[11px] text-slate-500 font-normal">
+                            Xem nội dung đề trực tuyến
+                          </div>
+                        </div>
+                      </div>
+                      <span className="text-xs font-semibold text-[#1D4ED8] shrink-0 inline-flex items-center gap-1 group-hover:underline">
+                        <span>Mở file</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </span>
+                    </button>
+                  )
+                )}
+
+                {/* Tải phiếu trả lời trắc nghiệm A4 động chuẩn hệ thống OMR */}
+                <button
+                  type="button"
+                  onClick={() =>
+                    openPrintableDynamicAnswerSheet({
+                      ...exam,
+                      examTitle: exam.title,
+                      studentSbd: formatStudentAutoSBD(profile),
+                      studentName: profile?.full_name || ""
+                    })
+                  }
+                  className="w-full p-3 bg-[#F8FAFC] hover:bg-white border border-slate-200/90 rounded-lg transition flex items-center justify-between gap-3 group cursor-pointer text-left"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Download className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-800 truncate group-hover:text-[#1D4ED8] transition-colors">
+                        Phiếu trả lời trắc nghiệm A4 chuẩn Bộ GD&amp;ĐT
+                      </div>
+                      <div className="text-[11px] text-slate-500 font-normal">
+                        Mẫu phiếu in tự động điền SBD tương thích quét OMR
+                      </div>
                     </div>
-                  )}
-                </div>
-              )}
+                  </div>
+                  <span className="text-xs font-semibold text-[#1D4ED8] shrink-0 group-hover:underline">
+                    Tải phiếu
+                  </span>
+                </button>
+              </div>
             </div>
 
-            {/* KHỐI 3: TÀI LIỆU HỌC TẬP (GỘP GỌN BÀI GIẢNG LÝ THUYẾT + GHI CHÉP VIẾT TAY + TÀI LIỆU TĂNG CƯỜNG) */}
-            <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200/90 space-y-3">
-              <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
-                  <FileText className="w-3.5 h-3.5 text-[#1D4ED8]" /> Tài liệu học tập
+            {/* KHỐI 2: KẾT QUẢ & LỊCH SỬ LÀM BÀI */}
+            <div className="bg-white p-5 rounded-xl border border-slate-200/90 space-y-4">
+              <div className="flex items-center justify-between pb-2.5 border-b border-slate-100">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 flex items-center gap-2">
+                  <Trophy className="w-4 h-4 text-[#1D4ED8]" />
+                  <span>Kết quả &amp; Lịch sử làm bài</span>
                 </h3>
-                <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-700">
-                  {totalLearningDocsCount}
-                </span>
+                <span className="text-[11px] text-slate-500">{localAttempts.length} lần thi</span>
               </div>
 
-              {totalLearningDocsCount === 0 ? (
-                <p className="text-center text-slate-400 text-xs py-2 font-normal italic">
-                  Chưa có tài liệu học tập đính kèm.
-                </p>
-              ) : (
-                <div className="space-y-3">
-                  {/* 1. Bài giảng lý thuyết */}
-                  {lectureFiles.length > 0 && (
-                    <div className="space-y-1.5">
-                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Bài giảng lý thuyết
-                      </p>
-                      {lectureFiles.map((file: any, idx: number) => (
-                        <a
-                          key={file.id || idx}
-                          href={file.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="py-2 px-2.5 bg-[#F8FAFC] hover:bg-blue-50/50 border border-slate-200/90 hover:border-blue-200 rounded-lg transition flex items-center justify-between gap-2 group text-left"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <FileText className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
-                            <span className="text-xs font-medium text-slate-700 group-hover:text-[#1D4ED8] truncate">
-                              {file.title || `Bài giảng ${idx + 1}`}
-                            </span>
-                          </div>
-                          <ExternalLink className="w-3 h-3 text-slate-400 group-hover:text-[#1D4ED8] shrink-0" />
-                        </a>
-                      ))}
-                    </div>
-                  )}
+              <div className="flex items-center gap-3.5 bg-[#F8FAFC] p-3.5 rounded-xl border border-slate-200/90">
+                <div className="w-12 h-12 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-[#1D4ED8] font-bold text-xl shrink-0">
+                  {localAttempts.length > 0 ? maxScore.toFixed(1) : "--"}
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-slate-900">
+                    {localAttempts.length > 0 ? "Điểm cao nhất của bạn" : "Chưa có lượt thi nào"}
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {"Thang điểm 10 • Thời gian " + durationMinutes + " phút"}
+                  </p>
+                </div>
+              </div>
 
-                  {/* 2. Ghi chép viết tay */}
-                  {handwrittenNotes.length > 0 && (
-                    <div className="space-y-1.5">
-                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Ghi chép viết tay
-                      </p>
-                      {handwrittenNotes.map((note: any, idx: number) => (
-                        <a
-                          key={note.id || idx}
-                          href={note.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="py-2 px-2.5 bg-[#F8FAFC] hover:bg-blue-50/50 border border-slate-200/90 hover:border-blue-200 rounded-lg transition flex items-center justify-between gap-2 group text-left"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <BookOpen className="w-3.5 h-3.5 text-slate-500 group-hover:text-[#1D4ED8] shrink-0" />
-                            <span className="text-xs font-medium text-slate-700 group-hover:text-[#1D4ED8] truncate">
-                              {note.title || `Ghi chép viết tay ${idx + 1}`}
-                            </span>
-                          </div>
-                          <ExternalLink className="w-3 h-3 text-slate-400 group-hover:text-[#1D4ED8] shrink-0" />
-                        </a>
-                      ))}
-                    </div>
-                  )}
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={onRetake}
+                  className="w-full py-2.5 px-4 bg-[#1D4ED8] hover:bg-blue-800 text-white rounded-xl text-xs font-semibold transition flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5 fill-white" />
+                  <span>Làm lại đề thi ngay</span>
+                </button>
 
-                  {/* 3. Tài liệu tăng cường */}
-                  {extraResources.length > 0 && (
-                    <div className="space-y-1.5">
-                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Tài liệu tăng cường
-                      </p>
-                      {extraResources.map((item: any, idx: number) => (
-                        <a
-                          key={item.id || idx}
-                          href={item.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="py-2 px-2.5 bg-[#F8FAFC] hover:bg-blue-50/50 border border-slate-200/90 hover:border-blue-200 rounded-lg transition flex items-center justify-between gap-2 group text-left"
+                <button
+                  type="button"
+                  onClick={() => setIsPaperScanModalOpen(true)}
+                  className="w-full py-2.5 px-4 bg-white hover:bg-[#F8FAFC] text-slate-700 border border-slate-200/90 rounded-xl text-xs font-semibold transition flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Camera className="w-4 h-4 text-[#1D4ED8]" />
+                  <span>Quét phiếu làm trên giấy</span>
+                </button>
+
+                {localAttempts.length > 0 && bestAttempt && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleTriggerReview(bestAttempt);
+                    }}
+                    className="w-full py-2.5 px-4 bg-[#F8FAFC] hover:bg-blue-50/40 text-[#1D4ED8] border border-slate-200/90 rounded-xl text-xs font-semibold transition flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Eye className="w-4 h-4 text-[#1D4ED8]" />
+                    <span>Xem lại bài làm của bạn</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="pt-3.5 border-t border-slate-100 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
+                    <History className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                    <span>{"Lịch sử làm bài (" + localAttempts.length + ")"}</span>
+                  </span>
+                </div>
+
+                {sortedAttempts.length === 0 ? (
+                  <div className="py-4 text-center text-xs text-slate-500">
+                    Bạn chưa hoàn thành lượt thi nào cho đề này.
+                  </div>
+                ) : (
+                  <div className="space-y-2 max-h-[260px] overflow-y-auto custom-scrollbar pr-0.5">
+                    {sortedAttempts.map((att, idx) => {
+                      const attScore = Number(att?.score ?? att?.points ?? 0);
+                      const isBest = attScore === maxScore && maxScore > 0;
+                      const correctVal =
+                        att?.correctAnswers ?? att?.correctCount ?? att?.correct_count;
+                      const totalQVal = att?.totalQuestions ?? att?.total_questions;
+                      const isPaperAttempt =
+                        att?.submission_type === "paper" ||
+                        Boolean(att?.paper_scan_url) ||
+                        Boolean(att?.omr_raw_data);
+
+                      return (
+                        <div
+                          key={"attempt-" + (att.id || att.attemptId || "item") + "-" + idx}
+                          className="p-3 rounded-lg border border-slate-200/90 bg-[#F8FAFC] hover:bg-white transition flex items-center justify-between gap-2"
                         >
-                          <div className="flex items-start gap-2 min-w-0">
-                            <Zap className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0 mt-0.5" />
-                            <div className="min-w-0">
-                              <p className="text-xs font-medium text-slate-800 group-hover:text-[#1D4ED8] truncate">
-                                {item.title || `Tài liệu tăng cường ${idx + 1}`}
-                              </p>
-                              {item.note && (
-                                <p className="text-[10px] text-slate-500 mt-0.5 line-clamp-1">
-                                  {item.note}
-                                </p>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-xs font-semibold text-slate-800">
+                                {"Lần " + (sortedAttempts.length - idx)}
+                              </span>
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white text-slate-600 border border-slate-200/90">
+                                {isPaperAttempt ? "Giấy" : "Web"}
+                              </span>
+                              {isBest && (
+                                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-blue-50 text-[#1D4ED8] border border-blue-200">
+                                  Cao nhất
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 text-[11px] text-slate-500 mt-1 flex-wrap">
+                              <span>{formatAttemptDate(att)}</span>
+                              <span>•</span>
+                              <span>{formatAttemptDuration(att)}</span>
+                              {correctVal !== undefined && totalQVal !== undefined && (
+                                <>
+                                  <span>•</span>
+                                  <span>{correctVal + "/" + totalQVal + " câu"}</span>
+                                </>
                               )}
                             </div>
                           </div>
-                          <ExternalLink className="w-3 h-3 text-slate-400 group-hover:text-[#1D4ED8] shrink-0" />
-                        </a>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <div className="text-right">
+                              <span
+                                className={
+                                  "text-sm font-bold " +
+                                  (isBest ? "text-[#1D4ED8]" : "text-slate-800")
+                                }
+                              >
+                                {attScore.toFixed(1)}
+                              </span>
+                              <span className="text-[10px] text-slate-500 block font-normal">
+                                điểm
+                              </span>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleTriggerReview(att);
+                              }}
+                              className="text-[#1D4ED8] hover:bg-blue-50 px-2 py-1 rounded-lg transition text-xs font-semibold flex items-center gap-1 border border-slate-200/90 bg-white cursor-pointer"
+                              title={
+                                isPaperAttempt
+                                  ? "Xem ảnh chấm bài trên giấy"
+                                  : "Xem lại bài làm trực tuyến"
+                              }
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Xem</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>
       </main>
 
-      {/* 3. NGĂN CHAT GIA SƯ AI (BOTTOM-SHEET TRÊN MOBILE, GÓC DƯỚI PHẢI TRÊN DESKTOP) */}
-      {isAiDrawerOpen && (
-        <div className="fixed inset-x-2 bottom-2 h-[72vh] sm:inset-auto sm:bottom-4 sm:right-4 sm:w-[370px] sm:h-[480px] max-h-[82vh] z-[150] bg-white rounded-2xl border border-slate-200/90 shadow-lg flex flex-col overflow-hidden text-left">
-          {/* Header ngăn chat AI */}
-          <div className="bg-white border-b border-slate-200/90 px-3.5 py-2.5 flex items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <Sparkles className="w-4 h-4 text-[#1D4ED8] shrink-0" />
-              <div className="min-w-0">
-                <h3 className="text-sm font-bold text-slate-900 leading-tight">
-                  Gia sư AI
-                </h3>
-                <p className="text-[10px] text-slate-500 truncate">
-                  Hỗ trợ Ctrl + V dán ảnh hoặc tải ảnh từ máy / điện thoại
-                </p>
-              </div>
-            </div>
+      {/* MODAL CAMERA QUÉT PHIẾU BÀI LÀM TRÊN GIẤY */}
+      <PaperScanModal
+        isOpen={isPaperScanModalOpen}
+        onClose={() => setIsPaperScanModalOpen(false)}
+        exam={exam}
+        profile={profile}
+        isHomework={false}
+        onScanComplete={async (attemptRecord) => {
+          setIsPaperScanModalOpen(false);
 
-            <button
-              type="button"
-              onClick={() => setIsAiDrawerOpen(false)}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer shrink-0"
-              title="Đóng Gia sư AI"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+          try {
+            const res = await fetch("/api/student/scan-paper", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                attemptId: attemptRecord.id,
+                examId: exam.id,
+                examTitle: exam.title,
+                studentId: profile?.id || profile?.username || "student",
+                studentName: profile?.full_name || profile?.username || "Học sinh",
+                school: profile?.school || "THPT",
+                score: attemptRecord.score,
+                totalQuestions: attemptRecord.totalQuestions,
+                correctCount: attemptRecord.correctCount,
+                answers: attemptRecord.answers,
+                omrData: attemptRecord.omr_raw_data,
+                imageBase64: attemptRecord.paper_scan_url
+              })
+            });
 
-          {/* Thanh gợi ý nhanh */}
-          <div className="px-3.5 py-2 shrink-0 border-b border-slate-100 bg-[#F8FAFC]">
-            <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
-              <button
-                type="button"
-                onClick={() => aiFileInputRef.current?.click()}
-                className="px-2.5 py-1 text-[11px] font-semibold rounded-full bg-white border border-slate-200/90 hover:border-blue-300 hover:bg-blue-50/40 text-[#1D4ED8] whitespace-nowrap shrink-0 transition flex items-center gap-1 cursor-pointer"
-              >
-                <ImagePlus className="w-3 h-3" />
-                <span>Tải ảnh lên</span>
-              </button>
-              <button
-                type="button"
-                disabled={isAiLoading}
-                onClick={() =>
-                  handleSendAiPrompt(
-                    "Giải thích chậm và chi tiết giúp em đoạn kiến thức ở phần bài giảng này."
-                  )
-                }
-                className="px-2.5 py-1 text-[11px] font-semibold rounded-full bg-white border border-slate-200/90 hover:border-blue-300 hover:bg-blue-50/40 text-slate-700 hover:text-[#1D4ED8] whitespace-nowrap shrink-0 transition cursor-pointer disabled:opacity-50"
-              >
-                Giải thích đoạn này
-              </button>
-              <button
-                type="button"
-                disabled={isAiLoading}
-                onClick={() =>
-                  handleSendAiPrompt(
-                    "Tóm tắt các công thức trọng tâm và lưu ý dễ sai của bài học này."
-                  )
-                }
-                className="px-2.5 py-1 text-[11px] font-semibold rounded-full bg-white border border-slate-200/90 hover:border-blue-300 hover:bg-blue-50/40 text-slate-700 hover:text-[#1D4ED8] whitespace-nowrap shrink-0 transition cursor-pointer disabled:opacity-50"
-              >
-                Tóm tắt công thức
-              </button>
-            </div>
-          </div>
+            if (res.ok) {
+              const data = await res.json();
+              if (data?.paperScanUrl) {
+                attemptRecord.paper_scan_url = data.paperScanUrl;
+              }
+            }
+          } catch {}
 
-          {/* Nội dung hội thoại */}
-          <div className="flex-1 overflow-y-auto p-3.5 space-y-3 custom-scrollbar bg-white">
-            {aiMessages.length === 0 ? (
-              <div className="py-8 text-center space-y-1.5 px-3">
-                <p className="text-[13px] font-semibold text-slate-800">
-                  Hỏi đáp trực tiếp theo bài giảng
-                </p>
-                <p className="text-xs text-slate-500 leading-relaxed">
-                  Cắt ảnh đoạn bài giảng (Win + Shift + S) rồi nhấn Ctrl + V dán vào đây, hoặc bấm
-                  biểu tượng ảnh để tải lên từ máy / điện thoại.
-                </p>
-              </div>
-            ) : (
-              aiMessages.map((msg) => (
-                <div
-                  key={msg.id}
-                  className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}
-                >
-                  <div
-                    className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed space-y-1.5 ${
-                      msg.role === "user"
-                        ? "bg-[#1D4ED8] text-white"
-                        : "bg-[#F8FAFC] border border-slate-200/90 text-slate-800"
-                    }`}
-                  >
-                    {msg.imagePreview && (
-                      <img
-                        src={msg.imagePreview}
-                        alt="Ảnh bài giảng"
-                        className="max-h-36 rounded-lg border border-white/20 object-contain"
-                      />
-                    )}
-                    {msg.role === "assistant" ? (
-                      <AiMathRenderer content={msg.text} />
-                    ) : (
-                      <p className="whitespace-pre-wrap">{msg.text}</p>
-                    )}
-                  </div>
-                </div>
-              ))
-            )}
-
-            {isAiLoading && (
-              <div className="flex justify-start">
-                <div className="bg-[#F8FAFC] border border-slate-200/90 text-slate-600 rounded-2xl px-3.5 py-2.5 text-xs flex items-center gap-2">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1D4ED8]" />
-                  <span>Gia sư AI đang phân tích...</span>
-                </div>
-              </div>
-            )}
-            <div ref={aiChatEndRef} />
-          </div>
-
-          {/* Ô nhập liệu + Đính kèm ảnh */}
-          <div className="p-2.5 bg-white border-t border-slate-200/90 shrink-0 space-y-2">
-            {aiDraftImageBase64 && (
-              <div className="flex items-center gap-2 bg-[#F8FAFC] border border-slate-200/90 rounded-lg p-1.5">
-                <img
-                  src={aiDraftImageBase64}
-                  alt="Ảnh bài giảng đính kèm"
-                  className="w-10 h-10 rounded object-cover border border-slate-200"
-                />
-                <div className="flex-1 min-w-0">
-                  <p className="text-[11px] font-semibold text-slate-700 truncate">
-                    Đã đính kèm ảnh bài giảng
-                  </p>
-                  <p className="text-[10px] text-slate-400">
-                    Đã tối ưu dung lượng (1024px)
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setAiDraftImageBase64(null)}
-                  className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-                  title="Xóa ảnh đính kèm"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                handleSendAiPrompt();
-              }}
-              className="flex items-center gap-1.5"
-            >
-              <input
-                ref={aiFileInputRef}
-                type="file"
-                accept="image/*"
-                onChange={handleAiFileSelected}
-                className="hidden"
-              />
-
-              <button
-                type="button"
-                onClick={() => aiFileInputRef.current?.click()}
-                className="p-2 rounded-lg border border-slate-200/90 bg-[#F8FAFC] hover:bg-slate-100 text-slate-600 hover:text-[#1D4ED8] transition cursor-pointer shrink-0"
-                title="Tải ảnh lên"
-              >
-                <ImagePlus className="w-4 h-4" />
-              </button>
-
-              <input
-                type="text"
-                value={aiInputText}
-                onChange={(e) => setAiInputText(e.target.value)}
-                onPaste={(e) => {
-                  const handled = readClipboardImage(e.clipboardData);
-                  if (handled) e.preventDefault();
-                }}
-                placeholder="Hỏi về đoạn bài giảng (Ctrl+V dán ảnh)..."
-                className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-200/90 bg-[#F8FAFC] focus:bg-white focus:border-[#1D4ED8] text-xs text-slate-800 outline-none"
-              />
-
-              <button
-                type="submit"
-                disabled={isAiLoading || (!aiInputText.trim() && !aiDraftImageBase64)}
-                className="p-2 rounded-lg bg-[#1D4ED8] hover:bg-blue-800 disabled:opacity-40 text-white transition cursor-pointer shrink-0"
-                title="Gửi câu hỏi"
-              >
-                <Send className="w-4 h-4" />
-              </button>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* 4. POPUP CHỌN HÌNH THỨC LÀM BÀI (WEB vs QUÉT PHIẾU GIẤY vs TÔ PHIẾU ONLINE) */}
-      <ExamEntryModal
-        isOpen={isEntryModalOpen}
-        onClose={() => setIsEntryModalOpen(false)}
-        exam={selectedQuizForEntry}
-        isHomework={isEntryHomework}
-        studentSbd={studentAutoSbd}
-        studentName={fallbackProfile.full_name || "Học sinh"}
-        onSelectWeb={() => {
-          if (!selectedQuizForEntry) return;
-          const qId = String(
-            selectedQuizForEntry.quiz_id ||
-              selectedQuizForEntry.exam_id ||
-              selectedQuizForEntry.id ||
-              ""
-          );
-          const qTitle =
-            selectedQuizForEntry.title ||
-            (isEntryHomework ? "Bài tập về nhà" : "Đề kiểm tra");
-          const qDuration = Number(
-            selectedQuizForEntry.duration_minutes || selectedQuizForEntry.duration || 45
-          );
-
-          if (typeof window !== "undefined") {
-            try {
-              sessionStorage.setItem(
-                "tct_active_exam_room",
-                JSON.stringify({
-                  ...selectedQuizForEntry,
-                  id: qId,
-                  title: qTitle
-                })
-              );
-            } catch {}
-          }
-
-          (onStartQuiz as any)(qId, qTitle, isEntryHomework, qDuration, selectedQuizForEntry);
-        }}
-        onSelectPaperScan={() => {
-          if (!selectedQuizForEntry) return;
-          setActivePaperScanExam(selectedQuizForEntry);
-        }}
-        onSelectDigitalSheet={() => {
-          if (!selectedQuizForEntry) return;
-          setActiveDigitalExam(selectedQuizForEntry);
+          setLocalAttempts((prev) => [attemptRecord, ...prev]);
+          setPaperReviewAttempt(attemptRecord);
         }}
       />
-
-      {/* 5. MODAL CHỤP / TẢI ẢNH QUÉT PHIẾU GIẤY */}
-      {activePaperScanExam && (
-        <SafePaperScanModal
-          isOpen={Boolean(activePaperScanExam)}
-          onClose={() => setActivePaperScanExam(null)}
-          exam={activePaperScanExam}
-          profile={fallbackProfile}
-          isHomework={isEntryHomework}
-          onScanComplete={handlePaperScanCompleted}
-          onSubmitted={handlePaperScanCompleted}
-          onScanSuccess={handlePaperScanCompleted}
-          onComplete={handlePaperScanCompleted}
-        />
-      )}
-    </div>
+    </motion.div>
   );
 }
-
-export default LessonWorkspaceView;
