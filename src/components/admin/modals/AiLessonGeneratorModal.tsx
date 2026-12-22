@@ -22,13 +22,18 @@ import {
   Slash,
   Crosshair,
   MapPin,
-  Undo2
+  Undo2,
+  Download,
+  Upload
 } from "lucide-react";
 import { supabase as defaultSupabaseClient } from "@/lib/supabaseClient";
 import HomeworkVideoPlayer from "@/components/student/HomeworkVideoPlayer";
 import type {
   AiLessonStep,
   AiQuestionLesson,
+  ExamExportPayload,
+  ImportedLessonItem,
+  LessonPackPayload,
   TeacherAnnotationItem
 } from "@/types/ai-lesson";
 
@@ -44,14 +49,17 @@ export interface AiLessonGeneratorModalProps {
 interface FlatQuestionItem {
   key: string;
   sectionIndex: number;
+  sectionTitle: string;
   questionIndex: number;
   isFlatRoot: boolean;
   questionId: string;
   questionNumber: number;
   questionLabel: string;
+  type: string;
   promptHtml: string;
   options: { key: string; textHtml: string }[];
   correctAnswer: string;
+  solutionHtml: string;
   defaultTeacherSolution: string;
   imageUrl?: string;
   aiLesson?: AiQuestionLesson;
@@ -401,11 +409,19 @@ function flattenExamQuestions(
   const items: FlatQuestionItem[] = [];
   let seq = 0;
 
-  const pushQuestion = (q: any, sectionIndex: number, questionIndex: number, isFlatRoot: boolean) => {
+  const pushQuestion = (
+    q: any,
+    sectionIndex: number,
+    sectionTitle: string,
+    questionIndex: number,
+    isFlatRoot: boolean
+  ) => {
     if (!q || typeof q !== "object") return;
     seq += 1;
+    const rawExisting = q.ai_lesson ?? q.aiLesson;
     const questionNumber =
-      Number(q.ai_lesson?.questionNumber ?? q.questionNumber ?? q.number) || seq;
+      Number(rawExisting?.questionNumber ?? rawExisting?.orderIndex ?? q.questionNumber ?? q.number) ||
+      seq;
     const questionId = String(q.id || `q-${sectionIndex}-${questionIndex}-${seq}`).trim();
     const promptHtml = String(
       q.prompt_html ??
@@ -417,29 +433,46 @@ function flattenExamQuestions(
         q.text ??
         ""
     ).trim();
+    const options = extractOptionsFromQuestion(q);
     const correctAnswer = String(
       q.correctAnswer ?? q.correct_answer ?? q.answer ?? q.correct ?? q.key ?? ""
     ).trim();
+    const solutionHtml = String(
+      q.solution_html ?? q.solution ?? q.explanation ?? ""
+    ).trim();
+    const inferredType = String(
+      q.type ??
+        q.questionType ??
+        q.question_type ??
+        (options.length > 0
+          ? options.every((o) => /^[a-h]$/i.test(o.key.trim()) && o.key === o.key.toLowerCase())
+            ? "true_false"
+            : "multiple_choice"
+          : "short_answer")
+    ).trim();
     const existingLesson =
-      q.ai_lesson && Array.isArray(q.ai_lesson.steps) && q.ai_lesson.steps.length > 0
-        ? (q.ai_lesson as AiQuestionLesson)
+      rawExisting && Array.isArray(rawExisting.steps) && rawExisting.steps.length > 0
+        ? (rawExisting as AiQuestionLesson)
         : undefined;
     const defaultTeacherSolution =
       existingLesson?.teacherSolution ||
       q.teacher_solution ||
-      stripHtmlForTeacherBox(q.solution_html ?? q.solution ?? q.explanation ?? "");
+      stripHtmlForTeacherBox(solutionHtml);
 
     items.push({
       key: `${sectionIndex}:${questionIndex}:${questionId}`,
       sectionIndex,
+      sectionTitle,
       questionIndex,
       isFlatRoot,
       questionId,
       questionNumber,
       questionLabel: `Câu ${questionNumber}`,
+      type: inferredType,
       promptHtml,
-      options: extractOptionsFromQuestion(q),
+      options,
       correctAnswer,
+      solutionHtml,
       defaultTeacherSolution,
       imageUrl: extractImageFromQuestion(q, mediaMap),
       aiLesson: existingLesson
@@ -448,15 +481,302 @@ function flattenExamQuestions(
 
   if (isSections) {
     list.forEach((sec: any, sIdx: number) => {
+      const secTitle = String(sec?.title ?? sec?.name ?? sec?.label ?? `Phần ${sIdx + 1}`).trim();
       if (Array.isArray(sec?.questions)) {
-        sec.questions.forEach((q: any, qIdx: number) => pushQuestion(q, sIdx, qIdx, false));
+        sec.questions.forEach((q: any, qIdx: number) => pushQuestion(q, sIdx, secTitle, qIdx, false));
       }
     });
   } else {
-    list.forEach((q: any, qIdx: number) => pushQuestion(q, 0, qIdx, true));
+    list.forEach((q: any, qIdx: number) => pushQuestion(q, 0, "Danh sách câu hỏi", qIdx, true));
   }
 
   return items;
+}
+
+/**
+ * Tạo payload chuẩn `exam-export-[id].json` để đưa vào Local Studio soạn bài giảng & vẽ SVG.
+ */
+function buildExamExportPayload(
+  exam: any,
+  questionsList: FlatQuestionItem[]
+): ExamExportPayload {
+  return {
+    examId: String(exam?.id ?? "exam").trim(),
+    examTitle: String(exam?.title ?? "Đề thi").trim(),
+    totalQuestions: questionsList.length,
+    exportedAt: new Date().toISOString(),
+    questions: questionsList.map((item, idx) => ({
+      questionId: item.questionId,
+      orderIndex: item.questionNumber || idx + 1,
+      sectionTitle: item.sectionTitle,
+      type: item.type,
+      promptHtml: item.promptHtml,
+      options: item.options,
+      correctAnswer: item.correctAnswer,
+      solutionHtml: item.solutionHtml,
+      imageUrl: item.imageUrl || null
+    }))
+  };
+}
+
+/**
+ * Kiểm tra tính hợp lệ của cấu trúc `LessonPackPayload` (`lesson-pack.json`) trước khi nhập.
+ */
+function validateLessonPackPayload(raw: unknown): {
+  valid: boolean;
+  error?: string;
+  payload?: LessonPackPayload;
+  invalidItems: string[];
+} {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {
+      valid: false,
+      error: "File JSON không đúng định dạng đối tượng LessonPackPayload.",
+      invalidItems: []
+    };
+  }
+
+  const obj = raw as Record<string, unknown>;
+  if (!Array.isArray(obj.lessons) || obj.lessons.length === 0) {
+    return {
+      valid: false,
+      error: "File lesson-pack.json thiếu mảng `lessons` hoặc mảng đang trống.",
+      invalidItems: []
+    };
+  }
+
+  const validLessons: ImportedLessonItem[] = [];
+  const invalidItems: string[] = [];
+
+  obj.lessons.forEach((entry: unknown, idx: number) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      invalidItems.push(`Mục #${idx + 1}: không phải đối tượng hợp lệ`);
+      return;
+    }
+
+    const item = entry as Record<string, unknown>;
+    const qId = String(item.questionId ?? "").trim();
+    const audioUrl = String(item.audioUrl ?? "").trim();
+    const steps = item.steps;
+
+    if (!qId) {
+      invalidItems.push(`Mục #${idx + 1}: thiếu questionId`);
+      return;
+    }
+    if (!audioUrl) {
+      invalidItems.push(`Câu ${qId}: thiếu audioUrl`);
+      return;
+    }
+    if (!Array.isArray(steps) || steps.length === 0) {
+      invalidItems.push(`Câu ${qId}: thiếu mảng steps hoặc steps rỗng`);
+      return;
+    }
+
+    const hasValidStep = steps.every((st: unknown) => {
+      if (!st || typeof st !== "object" || Array.isArray(st)) return false;
+      const s = st as Record<string, unknown>;
+      const hasLines = Array.isArray(s.boardLines);
+      const hasLatex = typeof s.boardLatex === "string";
+      const hasSpeech = typeof s.speech === "string";
+      const hasTimes = Number.isFinite(Number(s.startMs)) && Number.isFinite(Number(s.endMs));
+      return (hasLines || hasLatex) && hasSpeech && hasTimes;
+    });
+
+    if (!hasValidStep) {
+      invalidItems.push(`Câu ${qId}: một hoặc nhiều bước trong steps thiếu boardLines/speech/startMs/endMs`);
+      return;
+    }
+
+    validLessons.push({
+      questionId: qId,
+      orderIndex: item.orderIndex !== undefined ? Number(item.orderIndex) || undefined : undefined,
+      topicTag: typeof item.topicTag === "string" ? item.topicTag.trim() : undefined,
+      audioUrl,
+      durationMs: Number(item.durationMs) || 0,
+      steps: steps as ImportedLessonItem["steps"],
+      customSvg: typeof item.customSvg === "string" ? item.customSvg : undefined,
+      mathScene: item.mathScene,
+      caption: typeof item.caption === "string" ? item.caption : undefined
+    });
+  });
+
+  if (validLessons.length === 0) {
+    return {
+      valid: false,
+      error: `Không có bài giảng hợp lệ nào trong file JSON (${invalidItems.slice(0, 3).join("; ")}).`,
+      invalidItems
+    };
+  }
+
+  return {
+    valid: true,
+    payload: {
+      version: "1.0",
+      examId: String(obj.examId ?? "").trim(),
+      examTitle: typeof obj.examTitle === "string" ? obj.examTitle.trim() : undefined,
+      generatedAt: typeof obj.generatedAt === "string" ? obj.generatedAt : undefined,
+      lessons: validLessons
+    },
+    invalidItems
+  };
+}
+
+/**
+ * Chuyển đổi 1 phần tử `ImportedLessonItem` từ `lesson-pack.json` sang `AiQuestionLesson`
+ * gắn liền đề bài/đáp án/ảnh gốc của câu tương ứng trong đề thi (KHÔNG gọi API AI).
+ */
+function convertImportedLessonToAiLesson(
+  imported: ImportedLessonItem,
+  target: FlatQuestionItem
+): AiQuestionLesson {
+  const existing = target.aiLesson;
+  let cursor = 0;
+
+  const normalizedSteps: AiLessonStep[] = imported.steps.map((st, idx) => {
+    const anyStep = st as any;
+    const lines: string[] = Array.isArray(st.boardLines)
+      ? st.boardLines.map((l) => String(l ?? "").trim()).filter(Boolean)
+      : typeof anyStep.boardLatex === "string"
+        ? anyStep.boardLatex
+            .split(/\r?\n/)
+            .map((l: string) => l.trim())
+            .filter(Boolean)
+        : [];
+    const rawStart = Number(st.startMs);
+    const rawEnd = Number(st.endMs);
+    const startMs = Number.isFinite(rawStart) && rawStart >= 0 ? rawStart : cursor;
+    const endMs = Number.isFinite(rawEnd) && rawEnd > startMs ? rawEnd : startMs + 3000;
+    cursor = Math.max(cursor, endMs);
+
+    const highlightParts = Array.isArray(st.highlightParts)
+      ? st.highlightParts.map((x) => String(x || "").trim()).filter(Boolean)
+      : undefined;
+    const highlightLabels = Array.isArray(st.highlightLabels)
+      ? st.highlightLabels.map((x) => String(x || "").trim()).filter(Boolean)
+      : undefined;
+
+    const cleanTitle = String(st.title ?? anyStep.boardTitle ?? "").trim();
+
+    return {
+      id: st.id,
+      stepIndex: idx,
+      startMs,
+      endMs,
+      title: cleanTitle || undefined,
+      boardTitle: cleanTitle || undefined,
+      boardLines: lines,
+      boardLatex: lines.join("\n"),
+      speech: String(st.speech ?? "").trim(),
+      highlightParts: highlightParts && highlightParts.length > 0 ? highlightParts : undefined,
+      highlightDiagramIds: highlightParts && highlightParts.length > 0 ? highlightParts : undefined,
+      highlightLabels: highlightLabels && highlightLabels.length > 0 ? highlightLabels : undefined,
+      promptHighlights: Array.isArray(anyStep.promptHighlights)
+        ? anyStep.promptHighlights
+        : undefined,
+      crossedOptions: Array.isArray(anyStep.crossedOptions) ? anyStep.crossedOptions : undefined,
+      statementVerdicts: Array.isArray(anyStep.statementVerdicts)
+        ? anyStep.statementVerdicts
+        : undefined,
+      diagramNote: typeof anyStep.diagramNote === "string" ? anyStep.diagramNote : undefined,
+      inkColor: anyStep.inkColor,
+      penAction: anyStep.penAction
+    };
+  });
+
+  const maxStepEnd = normalizedSteps.reduce((acc, s) => Math.max(acc, s.endMs), 0);
+  const totalDurationMs = Math.max(
+    3000,
+    Number(imported.durationMs) > 0 ? Number(imported.durationMs) : maxStepEnd || 3000
+  );
+  const baseImageUrl = target.imageUrl || existing?.diagram?.baseImageUrl;
+  const cleanCustomSvg =
+    typeof imported.customSvg === "string" && imported.customSvg.trim()
+      ? imported.customSvg.trim()
+      : undefined;
+  const cleanCaption =
+    typeof imported.caption === "string" && imported.caption.trim()
+      ? imported.caption.trim()
+      : undefined;
+
+  return {
+    questionId: target.questionId,
+    questionNumber: target.questionNumber,
+    orderIndex: Number(imported.orderIndex) || target.questionNumber,
+    questionLabel: target.questionLabel,
+    topicTag: imported.topicTag?.trim() || existing?.topicTag,
+    promptHtml: target.promptHtml,
+    options: target.options.length > 0 ? target.options : existing?.options,
+    correctAnswer: target.correctAnswer || existing?.correctAnswer,
+    teacherSolution: existing?.teacherSolution,
+    audioUrl: imported.audioUrl.trim(),
+    durationMs: totalDurationMs,
+    totalDurationMs,
+    customSvg: cleanCustomSvg,
+    mathScene: imported.mathScene ?? undefined,
+    caption: cleanCaption,
+    diagram: baseImageUrl
+      ? {
+          type: "image_overlay",
+          baseImageUrl,
+          elements: [],
+          ...(imported.mathScene ? { mathScene: imported.mathScene } : {})
+        }
+      : imported.mathScene
+        ? {
+            type: "svg_vector",
+            viewBox: "0 0 360 280",
+            elements: [],
+            mathScene: imported.mathScene
+          }
+        : undefined,
+    annotations: existing?.annotations,
+    steps: normalizedSteps,
+    updatedAt: new Date().toISOString()
+  };
+}
+
+/**
+ * Hợp nhất (merge / ghi đè nếu trùng questionId) hàng loạt bài giảng từ `lesson-pack.json`
+ * vào cấu trúc `data` (và `sections` / `questions`) của đề thi hiện tại.
+ */
+function cloneWithBatchImportedLessons(
+  exam: any,
+  updatesByLocationKey: Map<string, AiQuestionLesson>
+): any {
+  const { list, isSections } = parseRootDataArray(exam);
+  const nextData = list.map((entry: any, idx: number) => {
+    if (isSections) {
+      if (!Array.isArray(entry?.questions)) return entry;
+      let changed = false;
+      const nextQuestions = entry.questions.map((q: any, qIdx: number) => {
+        const locKey = `${idx}:${qIdx}`;
+        const importedLesson = updatesByLocationKey.get(locKey);
+        if (!importedLesson) return q;
+        changed = true;
+        return {
+          ...q,
+          ai_lesson: importedLesson
+        };
+      });
+      return changed ? { ...entry, questions: nextQuestions } : entry;
+    }
+
+    const locKey = `0:${idx}`;
+    const importedLesson = updatesByLocationKey.get(locKey);
+    if (!importedLesson) return entry;
+    return {
+      ...entry,
+      ai_lesson: importedLesson
+    };
+  });
+
+  return {
+    ...exam,
+    data: nextData,
+    sections: isSections ? nextData : exam.sections,
+    questions: !isSections && Array.isArray(exam.questions) ? nextData : exam.questions,
+    updated_at: new Date().toISOString()
+  };
 }
 
 function cloneWithUpdatedQuestionLesson(
@@ -1141,6 +1461,11 @@ export default function AiLessonGeneratorModal({
   const [generatingKey, setGeneratingKey] = useState<string | null>(null);
   const [previewKey, setPreviewKey] = useState<string | null>(null);
   const [errorMap, setErrorMap] = useState<Record<string, string>>({});
+  const [isImportingPack, setIsImportingPack] = useState<boolean>(false);
+  const [packBanner, setPackBanner] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
 
   // State cho Trình Sửa Từng Bước (Step Editor) & Nét vẽ chú thích vector trên ảnh
   const [editingKey, setEditingKey] = useState<string | null>(null);
@@ -1164,6 +1489,7 @@ export default function AiLessonGeneratorModal({
 
   const workingExamRef = useRef<any | null>(exam);
   const abortBatchRef = useRef<boolean>(false);
+  const importPackInputRef = useRef<HTMLInputElement | null>(null);
   /**
    * Theo dõi examId đã khởi tạo để KHÔNG BAO GIỜ ghi đè / reset `teacherNotesMap`
    * khi state nội bộ hoặc prop `exam` cập nhật trong lúc giáo viên đang gõ.
@@ -1203,6 +1529,8 @@ export default function AiLessonGeneratorModal({
     setDraftAnnotations([]);
     setSavingStepsMode(null);
     setErrorMap({});
+    setPackBanner(null);
+    setIsImportingPack(false);
     setStatusFilter("all");
     abortBatchRef.current = false;
   }, [isOpen, exam]);
@@ -1368,7 +1696,22 @@ export default function AiLessonGeneratorModal({
       Pick<AiLessonStep, "boardTitle" | "boardLatex" | "speech" | "diagramNote" | "promptHighlights">
     >
   ) => {
-    setDraftSteps((prev) => prev.map((st, i) => (i === idx ? { ...st, ...patch } : st)));
+    setDraftSteps((prev) =>
+      prev.map((st, i) => {
+        if (i !== idx) return st;
+        const next: AiLessonStep = { ...st, ...patch };
+        if (patch.boardTitle !== undefined) {
+          next.title = patch.boardTitle;
+        }
+        if (patch.boardLatex !== undefined) {
+          next.boardLines = patch.boardLatex
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean);
+        }
+        return next;
+      })
+    );
   };
 
   const handleAddDraftStep = () => {
@@ -1598,6 +1941,128 @@ export default function AiLessonGeneratorModal({
   };
 
   /* ---------------------------------------------------------------- */
+  /* Local Studio Pipeline: Xuất đề JSON & Nhập lesson-pack.json      */
+  /* ---------------------------------------------------------------- */
+
+  const handleExportExamJson = () => {
+    const currentExam = workingExamRef.current;
+    if (!currentExam || questionsList.length === 0) {
+      const msg = "Đề thi chưa có câu hỏi nào để xuất JSON.";
+      setPackBanner({ type: "error", message: msg });
+      showToast?.(msg, "error");
+      return;
+    }
+
+    const payload = buildExamExportPayload(currentExam, questionsList);
+    const safeId = String(currentExam.id ?? "exam").replace(/[^a-zA-Z0-9_-]/g, "_");
+    const fileName = `exam-export-${safeId}.json`;
+
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: "application/json;charset=utf-8"
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+    const msg = `Đã xuất ${questionsList.length} câu hỏi ra file ${fileName}.`;
+    setPackBanner({ type: "success", message: msg });
+    showToast?.(msg, "success");
+  };
+
+  const handleImportLessonPackFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    const currentExam = workingExamRef.current;
+    if (!currentExam) return;
+
+    setIsImportingPack(true);
+    setPackBanner(null);
+
+    try {
+      const rawText = await file.text();
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(rawText);
+      } catch {
+        throw new Error(`File "${file.name}" không phải JSON hợp lệ.`);
+      }
+
+      const validation = validateLessonPackPayload(parsedJson);
+      if (!validation.valid || !validation.payload) {
+        throw new Error(validation.error || "Cấu trúc lesson-pack.json không hợp lệ.");
+      }
+
+      const currentQuestions = flattenExamQuestions(
+        currentExam,
+        currentExam?.media_map || currentExam?.mediaMap
+      );
+      const questionById = new Map<string, FlatQuestionItem>();
+      currentQuestions.forEach((q) => {
+        questionById.set(q.questionId, q);
+      });
+
+      const updatesByLoc = new Map<string, AiQuestionLesson>();
+      const unmatchedIds: string[] = [];
+
+      validation.payload.lessons.forEach((importedItem) => {
+        const matchedQuestion = questionById.get(importedItem.questionId);
+        if (!matchedQuestion) {
+          unmatchedIds.push(importedItem.questionId);
+          return;
+        }
+        const aiLesson = convertImportedLessonToAiLesson(importedItem, matchedQuestion);
+        updatesByLoc.set(`${matchedQuestion.sectionIndex}:${matchedQuestion.questionIndex}`, aiLesson);
+      });
+
+      const importedCount = updatesByLoc.size;
+      if (importedCount === 0) {
+        throw new Error(
+          `Không tìm thấy câu hỏi nào khớp questionId với đề thi hiện tại (${unmatchedIds.length} mã câu không khớp).`
+        );
+      }
+
+      const nextExam = cloneWithBatchImportedLessons(currentExam, updatesByLoc);
+      workingExamRef.current = nextExam;
+      setWorkingExam(nextExam);
+      setEditingKey(null);
+      setDraftSteps([]);
+      setDraftAnnotations([]);
+
+      await persistExamToSupabase(nextExam);
+      if (onExamUpdated) {
+        await onExamUpdated(nextExam);
+      }
+
+      const notes: string[] = [];
+      if (unmatchedIds.length > 0) {
+        notes.push(`${unmatchedIds.length} mã câu không khớp đề hiện tại`);
+      }
+      if (validation.invalidItems.length > 0) {
+        notes.push(`${validation.invalidItems.length} mục không hợp lệ đã bỏ qua`);
+      }
+      const suffix = notes.length > 0 ? ` (${notes.join(", ")})` : "";
+      const successMsg = `Đã nhập thành công ${importedCount}/${currentQuestions.length} bài giảng từ ${file.name}${suffix}.`;
+
+      setPackBanner({ type: "success", message: successMsg });
+      showToast?.(successMsg, "success");
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Không thể nhập file lesson-pack.json.";
+      setPackBanner({ type: "error", message: msg });
+      showToast?.(msg, "error");
+    } finally {
+      setIsImportingPack(false);
+    }
+  };
+
+  /* ---------------------------------------------------------------- */
   /* Tạo hàng loạt cuốn chiếu                                         */
   /* ---------------------------------------------------------------- */
 
@@ -1673,7 +2138,11 @@ export default function AiLessonGeneratorModal({
     batchProgress.total > 0
       ? Math.round((batchProgress.current / batchProgress.total) * 100)
       : 0;
-  const isBusy = batchProgress.running || Boolean(generatingKey) || Boolean(savingStepsMode);
+  const isBusy =
+    batchProgress.running ||
+    Boolean(generatingKey) ||
+    Boolean(savingStepsMode) ||
+    isImportingPack;
 
   return (
     <div
@@ -1699,11 +2168,50 @@ export default function AiLessonGeneratorModal({
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-1">
-              Ưu tiên giọng clone giáo viên (ElevenLabs, tự động dự phòng Edge-TTS Nam Minh) kèm bảng vẽ chú thích vector trực tiếp trên ảnh gốc.
+              Hỗ trợ Xuất đề JSON và Nhập trực tiếp lesson-pack.json từ Local Studio (không gọi lại API AI), hoặc tạo và chỉnh sửa từng bước kèm chú thích vector trên ảnh gốc.
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <input
+              ref={importPackInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={handleImportLessonPackFile}
+              className="hidden"
+            />
+
+            <button
+              type="button"
+              disabled={isBusy || questionsList.length === 0}
+              onClick={handleExportExamJson}
+              className="px-3 py-2 rounded-lg border border-slate-200/90 bg-white hover:bg-[#F8FAFC] disabled:opacity-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
+              title="Xuất toàn bộ câu hỏi ra file exam-export-[id].json để đưa vào Local Studio"
+            >
+              <Download className="w-3.5 h-3.5 text-[#1D4ED8]" />
+              <span>Xuất đề JSON</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => importPackInputRef.current?.click()}
+              className="px-3 py-2 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100/70 disabled:opacity-50 text-[#1D4ED8] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
+              title="Nhập trực tiếp file lesson-pack.json từ Local Studio (không gọi lại API AI)"
+            >
+              {isImportingPack ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Đang nhập...</span>
+                </>
+              ) : (
+                <>
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Nhập lesson-pack.json</span>
+                </>
+              )}
+            </button>
+
             {batchProgress.running ? (
               <button
                 type="button"
@@ -1738,6 +2246,28 @@ export default function AiLessonGeneratorModal({
             </button>
           </div>
         </div>
+
+        {/* THÔNG BÁO KẾT QUẢ XUẤT / NHẬP LESSON-PACK.JSON */}
+        {packBanner && (
+          <div
+            className={
+              "px-5 py-2.5 border-b flex items-center justify-between gap-3 text-xs font-medium shrink-0 " +
+              (packBanner.type === "success"
+                ? "bg-blue-50/80 border-blue-200 text-[#1D4ED8]"
+                : "bg-red-50 border-red-200 text-[#DC2626]")
+            }
+          >
+            <span>{packBanner.message}</span>
+            <button
+              type="button"
+              onClick={() => setPackBanner(null)}
+              className="p-1 rounded hover:bg-white/70 cursor-pointer shrink-0"
+              aria-label="Đóng thông báo"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* THANH TIẾN TRÌNH CHẠY HÀNG LOẠT */}
         {batchProgress.running && (
@@ -1820,11 +2350,17 @@ export default function AiLessonGeneratorModal({
               const isEditingSteps = editingKey === item.key;
               const errMsg = errorMap[item.key];
               const durationSec = item.aiLesson
-                ? Math.round(item.aiLesson.totalDurationMs / 1000)
+                ? Math.round(
+                    (Number(item.aiLesson.totalDurationMs ?? item.aiLesson.durationMs) || 0) / 1000
+                  )
                 : 0;
               const activeImageUrl =
                 item.imageUrl || item.aiLesson?.diagram?.baseImageUrl || undefined;
               const savedAnnotationsCount = item.aiLesson?.annotations?.length ?? 0;
+              const hasCustomSvg = Boolean(item.aiLesson?.customSvg?.trim());
+              const hasMathScene = Boolean(
+                item.aiLesson?.mathScene || item.aiLesson?.diagram?.mathScene
+              );
 
               return (
                 <div
@@ -1858,6 +2394,11 @@ export default function AiLessonGeneratorModal({
                               item.aiLesson.steps.length +
                               " bước" +
                               (item.aiLesson.audioUrl ? " • Có MP3" : " • Văn bản") +
+                              (hasCustomSvg
+                                ? " • Có SVG"
+                                : hasMathScene
+                                  ? " • Hình 2D/3D"
+                                  : "") +
                               (savedAnnotationsCount > 0
                                 ? ` • ${savedAnnotationsCount} nét vẽ`
                                 : "") +
