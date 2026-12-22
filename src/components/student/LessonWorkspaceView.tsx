@@ -824,7 +824,25 @@ export function LessonWorkspaceView({
           err
         );
       }
+// 3. Dự phòng: Nếu chính `lesson` đang mở là 1 đề trong `practice_exams` (mở từ Kho luyện đề)
+      //    mà prop `lesson` chưa có sẵn `ai_lesson` trong `data`
+      try {
+        const currentId = String(lesson?.id || lesson?.exam_id || lesson?.quiz_id || "").trim();
+        const rootHasAi = resolveAiLessonsFromSource(lesson);
+        if (currentId && (!rootHasAi || rootHasAi.length === 0)) {
+          const { data: selfExamRow } = await supabase
+            .from("practice_exams")
+            .select("id, title, data, media_map, duration_minutes")
+            .eq("id", currentId)
+            .maybeSingle();
 
+          if (selfExamRow) {
+            nextMap[`hw_db:${selfExamRow.id}`] = selfExamRow;
+          }
+        }
+      } catch (err) {
+        console.warn("[LessonWorkspaceView] Không nạp được bài giảng AI từ chính practice_exams:", err);
+      }
       if (!cancelled && Object.keys(nextMap).length > 0) {
         setHydratedAiRecords(nextMap);
       }
