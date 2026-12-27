@@ -21,11 +21,13 @@ export const CANONICAL_CORNER_TARGETS = {
 };
 
 // NGƯỠNG NHẬN DIỆN TÔ CHÌ TƯƠNG ĐỐI & TUYỆT ĐỐI
-const MIN_FILLED_DENSITY = 0.24;
-const STRONG_FILLED_DENSITY = 0.38;
-const RELATIVE_DOMINANCE_RATIO = 1.25;
-const SBD_DOMINANCE_RATIO = 1.2;
+const MIN_FILLED_DENSITY = 0.20;
+const STRONG_FILLED_DENSITY = 0.34;
+const RELATIVE_DOMINANCE_RATIO = 1.22;
+const SBD_DOMINANCE_RATIO = 1.18;
 const AMBIGUOUS_DIFF_THRESHOLD = 0.075;
+const LOCAL_ANCHOR_SIZE = 24;
+const MIN_CONTRAST_ABOVE_BASELINE = 0.08;
 
 export interface OMRPart1Block {
   pageIndex?: number;
@@ -133,16 +135,16 @@ export interface RealtimeCornerDetectionResult {
   detectedCorners: CustomFourCornersInput | null;
 }
 
-// TỌA ĐỘ CHUẨN CẶP ĐÔI PHẦN II (4 KHUNG ĐÔI: [C1|C2], [C3|C4], [C5|C6], [C7|C8])
+// TỌA ĐỘ CHUẨN CẶP ĐÔI PHẦN II (4 KHUNG ĐÔI: [C1|C2], [C3|C4], [C5|C6], [C7|C8], x ∈ [90..1110], Quiet Zone >= 36px)
 const MOET_PART2_PAIRED_X: { trueX: number; falseX: number }[] = [
-  { trueX: 118, falseX: 158 },
-  { trueX: 214, falseX: 254 },
-  { trueX: 390, falseX: 430 },
-  { trueX: 486, falseX: 526 },
-  { trueX: 662, falseX: 702 },
-  { trueX: 758, falseX: 798 },
-  { trueX: 934, falseX: 974 },
-  { trueX: 1030, falseX: 1070 },
+  { trueX: 152, falseX: 196 },
+  { trueX: 254, falseX: 298 },
+  { trueX: 412, falseX: 456 },
+  { trueX: 514, falseX: 558 },
+  { trueX: 672, falseX: 716 },
+  { trueX: 774, falseX: 818 },
+  { trueX: 932, falseX: 976 },
+  { trueX: 1034, falseX: 1078 },
 ];
 
 export const MOET_2025_OMR_BLUEPRINT: OMRTemplateBlueprint = {
@@ -173,41 +175,41 @@ export const MOET_2025_OMR_BLUEPRINT: OMRTemplateBlueprint = {
         pageIndex: 1,
         startQuestion: 1,
         endQuestion: 10,
-        startX: 138,
-        optionStepX: 44,
-        startY: 590,
-        rowStepY: 28,
-        radius: 9.5,
+        startX: 152,
+        optionStepX: 46,
+        startY: 584,
+        rowStepY: 30,
+        radius: 10.5,
       },
       {
         pageIndex: 1,
         startQuestion: 11,
         endQuestion: 20,
-        startX: 396,
-        optionStepX: 44,
-        startY: 590,
-        rowStepY: 28,
-        radius: 9.5,
+        startX: 412,
+        optionStepX: 46,
+        startY: 584,
+        rowStepY: 30,
+        radius: 10.5,
       },
       {
         pageIndex: 1,
         startQuestion: 21,
         endQuestion: 30,
-        startX: 654,
-        optionStepX: 44,
-        startY: 590,
-        rowStepY: 28,
-        radius: 9.5,
+        startX: 672,
+        optionStepX: 46,
+        startY: 584,
+        rowStepY: 30,
+        radius: 10.5,
       },
       {
         pageIndex: 1,
         startQuestion: 31,
         endQuestion: 40,
-        startX: 912,
-        optionStepX: 44,
-        startY: 590,
-        rowStepY: 28,
-        radius: 9.5,
+        startX: 932,
+        optionStepX: 46,
+        startY: 584,
+        rowStepY: 30,
+        radius: 10.5,
       },
     ],
   },
@@ -217,23 +219,23 @@ export const MOET_2025_OMR_BLUEPRINT: OMRTemplateBlueprint = {
       questionNumber: idx + 1,
       trueX: pos.trueX,
       falseX: pos.falseX,
-      startY: 992,
-      rowStepY: 27,
-      radius: 9.0,
+      startY: 970,
+      rowStepY: 29,
+      radius: 10.2,
     })),
   },
   part3: {
     blocks: [0, 1, 2, 3, 4, 5].map((idx) => ({
       pageIndex: 1,
       questionNumber: idx + 1,
-      startX: 120 + idx * 178,
-      colStepX: 27,
-      minusY: 1254,
-      commaY: 1279,
-      digit0Y: 1304,
-      rowStepY: 25,
-      radius: 8.6,
-      boxWidth: 178,
+      startX: 138 + idx * 170,
+      colStepX: 31,
+      minusY: 1194,
+      commaY: 1222,
+      digit0Y: 1250,
+      rowStepY: 28,
+      radius: 9.5,
+      boxWidth: 170,
     })),
   },
 };
@@ -461,6 +463,67 @@ export function extractExamQuestionCounts(examDataOrQuestions: any): {
 
   const total = p1 + p2 + p3;
   if (total === 0) {
+    // Ưu tiên đọc bộ đếm phần hoặc tổng số câu có sẵn trên metadata (khi chưa lazy-load cột `data`)
+    const metaP1 = Number(
+      resolvedExam?.part1Count ??
+        resolvedExam?.part1_count ??
+        examDataOrQuestions?.part1Count ??
+        examDataOrQuestions?.part1_count ??
+        0
+    );
+    const metaP2 = Number(
+      resolvedExam?.part2Count ??
+        resolvedExam?.part2_count ??
+        examDataOrQuestions?.part2Count ??
+        examDataOrQuestions?.part2_count ??
+        0
+    );
+    const metaP3 = Number(
+      resolvedExam?.part3Count ??
+        resolvedExam?.part3_count ??
+        examDataOrQuestions?.part3Count ??
+        examDataOrQuestions?.part3_count ??
+        0
+    );
+    const metaSplitTotal =
+      (Number.isFinite(metaP1) && metaP1 > 0 ? Math.floor(metaP1) : 0) +
+      (Number.isFinite(metaP2) && metaP2 > 0 ? Math.floor(metaP2) : 0) +
+      (Number.isFinite(metaP3) && metaP3 > 0 ? Math.floor(metaP3) : 0);
+
+    if (metaSplitTotal > 0) {
+      return {
+        part1Count: Math.max(0, Math.floor(metaP1) || 0),
+        part2Count: Math.max(0, Math.floor(metaP2) || 0),
+        part3Count: Math.max(0, Math.floor(metaP3) || 0),
+        totalCount: metaSplitTotal,
+      };
+    }
+
+    const metaTotalRaw =
+      resolvedExam?.total_questions ??
+      resolvedExam?.totalQuestions ??
+      resolvedExam?.question_count ??
+      resolvedExam?.questionCount ??
+      resolvedExam?.questions_count ??
+      resolvedExam?.questionsCount ??
+      examDataOrQuestions?.total_questions ??
+      examDataOrQuestions?.totalQuestions ??
+      examDataOrQuestions?.question_count ??
+      examDataOrQuestions?.questionCount ??
+      examDataOrQuestions?.questions_count ??
+      examDataOrQuestions?.questionsCount;
+
+    const metaTotal = Number(metaTotalRaw);
+    if (Number.isFinite(metaTotal) && metaTotal > 0) {
+      const safeTotal = Math.floor(metaTotal);
+      return {
+        part1Count: safeTotal,
+        part2Count: 0,
+        part3Count: 0,
+        totalCount: safeTotal,
+      };
+    }
+
     return { part1Count: 40, part2Count: 8, part3Count: 6, totalCount: 54 };
   }
 
@@ -479,26 +542,28 @@ function computePart3RowGeometry(questionsInRow: number): {
   radius: number;
 } {
   const numCols = Math.max(6, Math.min(8, questionsInRow));
-  const totalTableWidth = 1068;
+  // Giới hạn chiều ngang bảng Phần III trong [90..1110] để giữ Quiet Zone >= 36px quanh cặp mốc đen 24x24px
+  const tableLeftX = 90;
+  const totalTableWidth = 1020;
   const cellWidth = totalTableWidth / numCols;
 
-  let colStepX = 27;
-  let radius = 8.6;
-  let leftOffsetToFirstCol = 55;
+  let colStepX = 31;
+  let radius = 9.5;
+  let leftOffsetToFirstCol = 48;
 
   if (numCols === 7) {
-    colStepX = 24;
-    radius = 8.2;
-    leftOffsetToFirstCol = 46;
+    colStepX = 26.5;
+    radius = 9.0;
+    leftOffsetToFirstCol = 42;
   } else if (numCols >= 8) {
-    colStepX = 22;
-    radius = 7.8;
-    leftOffsetToFirstCol = 40;
+    colStepX = 23.5;
+    radius = 8.4;
+    leftOffsetToFirstCol = 36;
   }
 
   const startXs: number[] = [];
   for (let i = 0; i < numCols; i++) {
-    startXs.push(Math.round((65 + i * cellWidth + leftOffsetToFirstCol) * 10) / 10);
+    startXs.push(Math.round((tableLeftX + i * cellWidth + leftOffsetToFirstCol) * 10) / 10);
   }
 
   return {
@@ -517,10 +582,11 @@ export function buildDynamicOMRBlueprint(examOrConfig?: any): OMRTemplateBluepri
   const p2Limit = Math.max(0, counts.part2Count);
   const p3Limit = Math.max(0, counts.part3Count);
 
-  const colStartXs = [138, 396, 654, 912];
+  // 4 khối Phần I căn thẳng hàng với [90..1110] (mỗi khung rộng 240px, khe 20px, startX = boxLeft + 62)
+  const colStartXs = [152, 412, 672, 932];
 
   if (p1Limit <= 40 && p2Limit <= 8 && p3Limit <= 8) {
-    let cursorY = 532;
+    let cursorY = 526;
 
     const dynamicPart1Blocks: OMRPart1Block[] = [];
     if (p1Limit > 0) {
@@ -532,7 +598,7 @@ export function buildDynamicOMRBlueprint(examOrConfig?: any): OMRTemplateBluepri
         maxRowsP1 = Math.max(maxRowsP1, eQ - sQ + 1);
       }
 
-      const startYForP1 = cursorY + 52;
+      const startYForP1 = cursorY + 58;
       for (let c = 0; c < numCols; c++) {
         const startQ = c * 10 + 1;
         const endQ = Math.min(p1Limit, (c + 1) * 10);
@@ -541,20 +607,21 @@ export function buildDynamicOMRBlueprint(examOrConfig?: any): OMRTemplateBluepri
           startQuestion: startQ,
           endQuestion: endQ,
           startX: colStartXs[c],
-          optionStepX: 44,
+          optionStepX: 46,
           startY: startYForP1,
-          rowStepY: 28,
-          radius: 9.5,
+          rowStepY: 30,
+          radius: 10.5,
         });
       }
 
-      const p1BoxH = Math.max(66, maxRowsP1 * 28 + 34);
-      cursorY = startYForP1 - 42 + p1BoxH + 22;
+      const p1BoxH = Math.max(70, maxRowsP1 * 30 + 38);
+      cursorY = startYForP1 - 42 + p1BoxH + 20;
     }
 
     const dynamicPart2Blocks: OMRPart2Block[] = [];
     if (p2Limit > 0) {
-      const startYForP2 = cursorY + 60;
+      const boxTopP2 = cursorY + 16;
+      const startYForP2 = boxTopP2 + 54;
       for (let q = 1; q <= p2Limit; q++) {
         const pos = MOET_PART2_PAIRED_X[q - 1];
         dynamicPart2Blocks.push({
@@ -563,20 +630,20 @@ export function buildDynamicOMRBlueprint(examOrConfig?: any): OMRTemplateBluepri
           trueX: pos.trueX,
           falseX: pos.falseX,
           startY: startYForP2,
-          rowStepY: 27,
-          radius: 9.0,
+          rowStepY: 29,
+          radius: 10.2,
         });
       }
-      cursorY = startYForP2 - 48 + 160 + 22;
+      cursorY = boxTopP2 + 166 + 20;
     }
 
     const dynamicPart3Blocks: OMRPart3Block[] = [];
     if (p3Limit > 0) {
       const p3Geo = computePart3RowGeometry(p3Limit);
-      const boxTopP3 = cursorY + 24;
-      const minusY = boxTopP3 + 76;
-      const commaY = minusY + 25;
-      const digit0Y = commaY + 25;
+      const boxTopP3 = cursorY + 18;
+      const minusY = boxTopP3 + 74;
+      const commaY = minusY + 28;
+      const digit0Y = commaY + 28;
 
       for (let q = 1; q <= p3Limit; q++) {
         dynamicPart3Blocks.push({
@@ -587,7 +654,7 @@ export function buildDynamicOMRBlueprint(examOrConfig?: any): OMRTemplateBluepri
           minusY,
           commaY,
           digit0Y,
-          rowStepY: 25,
+          rowStepY: 28,
           radius: p3Geo.radius,
           boxWidth: p3Geo.boxWidth,
         });
@@ -607,11 +674,11 @@ export function buildDynamicOMRBlueprint(examOrConfig?: any): OMRTemplateBluepri
     };
   }
 
-  const MAX_SAFE_Y = 1580;
-  const NEW_PAGE_START_Y = 172;
+  const MAX_SAFE_Y = 1585;
+  const NEW_PAGE_START_Y = 168;
 
   let currentPage = 1;
-  let cursorY = 532;
+  let cursorY = 526;
 
   const dynamicPart1Blocks: OMRPart1Block[] = [];
   const dynamicPart2Blocks: OMRPart2Block[] = [];
@@ -631,8 +698,8 @@ export function buildDynamicOMRBlueprint(examOrConfig?: any): OMRTemplateBluepri
         maxRowsInTier = Math.max(maxRowsInTier, eQ - sQ + 1);
       }
 
-      const tierTitleGap = 30;
-      const boxHeight = Math.max(66, maxRowsInTier * 28 + 34);
+      const tierTitleGap = 24;
+      const boxHeight = Math.max(70, maxRowsInTier * 30 + 38);
       const neededHeight = tierTitleGap + boxHeight + 18;
 
       if (cursorY + neededHeight > MAX_SAFE_Y) {
@@ -651,14 +718,14 @@ export function buildDynamicOMRBlueprint(examOrConfig?: any): OMRTemplateBluepri
           startQuestion: startQ,
           endQuestion: endQ,
           startX: colStartXs[colIdx],
-          optionStepX: 44,
+          optionStepX: 46,
           startY: startYForCircles,
-          rowStepY: 28,
-          radius: 9.5,
+          rowStepY: 30,
+          radius: 10.5,
         });
       }
 
-      cursorY = startYForCircles - 42 + boxHeight + 24;
+      cursorY = startYForCircles - 42 + boxHeight + 22;
     }
   }
 
@@ -666,8 +733,8 @@ export function buildDynamicOMRBlueprint(examOrConfig?: any): OMRTemplateBluepri
     const totalP2Rows = Math.ceil(p2Limit / 8);
     for (let r = 0; r < totalP2Rows; r++) {
       const isFirstRowOfP2 = r === 0;
-      const headerSpace = isFirstRowOfP2 ? 32 : 12;
-      const boxH = 160;
+      const headerSpace = isFirstRowOfP2 ? 26 : 14;
+      const boxH = 166;
       const neededHeight = headerSpace + boxH + 16;
 
       if (cursorY + neededHeight > MAX_SAFE_Y) {
@@ -675,7 +742,8 @@ export function buildDynamicOMRBlueprint(examOrConfig?: any): OMRTemplateBluepri
         cursorY = NEW_PAGE_START_Y;
       }
 
-      const startYForCircles = cursorY + headerSpace + 48;
+      const boxTop = cursorY + headerSpace;
+      const startYForCircles = boxTop + 54;
       const qStart = r * 8 + 1;
       const qEnd = Math.min(p2Limit, (r + 1) * 8);
 
@@ -688,12 +756,12 @@ export function buildDynamicOMRBlueprint(examOrConfig?: any): OMRTemplateBluepri
           trueX: pos.trueX,
           falseX: pos.falseX,
           startY: startYForCircles,
-          rowStepY: 27,
-          radius: 9.0,
+          rowStepY: 29,
+          radius: 10.2,
         });
       }
 
-      cursorY = startYForCircles - 48 + boxH + 22;
+      cursorY = boxTop + boxH + 20;
     }
   }
 
@@ -704,8 +772,8 @@ export function buildDynamicOMRBlueprint(examOrConfig?: any): OMRTemplateBluepri
 
     for (let r = 0; r < totalP3Rows; r++) {
       const isFirstRowOfP3 = r === 0;
-      const headerSpace = isFirstRowOfP3 ? 32 : 14;
-      const boxH = 382;
+      const headerSpace = isFirstRowOfP3 ? 26 : 16;
+      const boxH = 408;
       const neededHeight = headerSpace + boxH + 16;
 
       if (cursorY + neededHeight > MAX_SAFE_Y) {
@@ -714,9 +782,9 @@ export function buildDynamicOMRBlueprint(examOrConfig?: any): OMRTemplateBluepri
       }
 
       const boxTop = cursorY + headerSpace;
-      const minusY = boxTop + 76;
-      const commaY = minusY + 25;
-      const digit0Y = commaY + 25;
+      const minusY = boxTop + 74;
+      const commaY = minusY + 28;
+      const digit0Y = commaY + 28;
 
       const qStart = r * perRow + 1;
       const qEnd = Math.min(p3Limit, (r + 1) * perRow);
@@ -731,13 +799,13 @@ export function buildDynamicOMRBlueprint(examOrConfig?: any): OMRTemplateBluepri
           minusY,
           commaY,
           digit0Y,
-          rowStepY: 25,
+          rowStepY: 28,
           radius: p3Geo.radius,
           boxWidth: p3Geo.boxWidth,
         });
       }
 
-      cursorY = boxTop + boxH + 22;
+      cursorY = boxTop + boxH + 20;
     }
   }
 
@@ -1154,9 +1222,9 @@ export function detectOMRCornerMarkers(
     },
     detected: false,
     missingCornersError: true,
-    geometryWarning: `⚠️ CẢNH BÁO: Ảnh chụp bị thiếu mốc góc định vị (${
+    geometryWarning: `Cảnh báo: Ảnh chụp bị thiếu mốc góc định vị (${
       missingList.join(", ") || "méo tỷ lệ khung"
-    }). Vui lòng dùng chuột KÉO 4 CHỐT GHIM MÀU XANH trên ảnh vào đúng 4 góc phiếu rồi bấm [⚡ Nắn phẳng & Quét lại], hoặc chụp lại đủ 4 góc!`,
+    }). Vui lòng kéo 4 chốt ghim trên ảnh vào đúng 4 góc phiếu rồi bấm Nắn phẳng & Quét lại, hoặc chụp lại đủ 4 góc.`,
   };
 }
 
@@ -1458,7 +1526,7 @@ export function detectRealtimeCornerBoxes(
   };
 
   const roiW = W * 0.34;
-  const roiH = H * 0.28;
+  const roiH = H * 0.25;
 
   const tlRes = scanCornerROI(0, 0, roiW, roiH, W * 0.08, H * 0.06);
   const trRes = scanCornerROI(W - roiW, 0, roiW, roiH, W * 0.92, H * 0.06);
@@ -1726,6 +1794,148 @@ function measureTimingTrackVerticalOffset(
   if (diffs.length < 4) return 0;
   diffs.sort((a, b) => a - b);
   return diffs[Math.floor(diffs.length / 2)];
+}
+
+/**
+ * DÒ CẶP MỐC ĐỊNH VỊ ĐEN CỤC BỘ (24x24px) Ở LỀ TRÁI (x = 42) VÀ LỀ PHẢI (x = 1158)
+ * NGAY NGANG HÀNG ĐẦU PHẦN II HOẶC PHẦN III SAU KHI ĐÃ WARP 4 GÓC CHÍNH.
+ * - Tính chính xác tâm thực tế của mốc trái và mốc phải để nội suy tuyến tính `(dx, dy)` theo tọa độ `x`,
+ *   triệt tiêu hoàn toàn độ cong giấy ở giữa trang mà không bao giờ bị kéo lệch bởi nét viết tay.
+ * - Tương thích ngược 100%: nếu đang quét phiếu in cũ chưa có mốc cục bộ, trả về `found: false` và offset `(0, 0)`.
+ */
+function detectLocalRowAnchorPairOffset(
+  binary: Uint8Array,
+  gray: Uint8Array,
+  width: number,
+  height: number,
+  expectedY: number
+): {
+  found: boolean;
+  leftOffset: { dx: number; dy: number } | null;
+  rightOffset: { dx: number; dy: number } | null;
+  getOffsetAtX: (x: number) => { dx: number; dy: number };
+} {
+  const leftExpX = CANONICAL_CORNER_TARGETS.topLeft.x;
+  const rightExpX = CANONICAL_CORNER_TARGETS.topRight.x;
+
+  const findLocalMarkerCentroid = (
+    expX: number,
+    expY: number
+  ): { dx: number; dy: number } | null => {
+    const searchRx = 26;
+    const searchRy = 28;
+    const halfBox = Math.floor(LOCAL_ANCHOR_SIZE / 2);
+    const minX = Math.max(halfBox + 2, Math.round(expX - searchRx));
+    const maxX = Math.min(width - halfBox - 3, Math.round(expX + searchRx));
+    const minY = Math.max(halfBox + 2, Math.round(expY - searchRy));
+    const maxY = Math.min(height - halfBox - 3, Math.round(expY + searchRy));
+
+    let bestCenter: { x: number; y: number } | null = null;
+    let bestScore = -1;
+
+    const ringOffset = halfBox + 7;
+    const ringDirs = [
+      [-ringOffset, 0],
+      [ringOffset, 0],
+      [0, -ringOffset],
+      [0, ringOffset],
+      [-ringOffset, -ringOffset],
+      [ringOffset, -ringOffset],
+      [-ringOffset, ringOffset],
+      [ringOffset, ringOffset],
+    ];
+
+    for (let cy = minY; cy <= maxY; cy += 2) {
+      for (let cx = minX; cx <= maxX; cx += 2) {
+        let dark = 0;
+        let total = 0;
+        for (let py = -halfBox + 2; py <= halfBox - 2; py += 2) {
+          const rOff = (cy + py) * width;
+          for (let px = -halfBox + 2; px <= halfBox - 2; px += 2) {
+            total++;
+            if (binary[rOff + (cx + px)] === 1) dark++;
+          }
+        }
+        const solidity = dark / Math.max(1, total);
+        if (solidity < 0.58) continue;
+
+        let whiteRing = 0;
+        let ringTotal = 0;
+        for (const [rxOff, ryOff] of ringDirs) {
+          const rx = cx + rxOff;
+          const ry = cy + ryOff;
+          if (rx >= 0 && rx < width && ry >= 0 && ry < height) {
+            ringTotal++;
+            if (binary[ry * width + rx] === 0 && gray[ry * width + rx] >= 120) {
+              whiteRing++;
+            }
+          }
+        }
+        const quietRatio = whiteRing / Math.max(1, ringTotal);
+        if (quietRatio < 0.55) continue;
+
+        const distPenalty = Math.hypot(cx - expX, cy - expY) / 90;
+        const score = solidity * 0.55 + quietRatio * 0.45 - distPenalty * 0.12;
+        if (score > bestScore) {
+          bestScore = score;
+          bestCenter = { x: cx, y: cy };
+        }
+      }
+    }
+
+    if (!bestCenter) return null;
+
+    // Tinh chỉnh trọng tâm pixel đen chính xác quanh bestCenter
+    const refineHalf = halfBox + 3;
+    let sumX = 0;
+    let sumY = 0;
+    let count = 0;
+    for (
+      let y = Math.max(0, bestCenter.y - refineHalf);
+      y <= Math.min(height - 1, bestCenter.y + refineHalf);
+      y++
+    ) {
+      const rOff = y * width;
+      for (
+        let x = Math.max(0, bestCenter.x - refineHalf);
+        x <= Math.min(width - 1, bestCenter.x + refineHalf);
+        x++
+      ) {
+        if (binary[rOff + x] === 1) {
+          sumX += x;
+          sumY += y;
+          count++;
+        }
+      }
+    }
+
+    const finalX = count >= 80 ? sumX / count : bestCenter.x;
+    const finalY = count >= 80 ? sumY / count : bestCenter.y;
+
+    return {
+      dx: Math.round((finalX - expX) * 10) / 10,
+      dy: Math.round((finalY - expY) * 10) / 10,
+    };
+  };
+
+  const leftOffset = findLocalMarkerCentroid(leftExpX, expectedY);
+  const rightOffset = findLocalMarkerCentroid(rightExpX, expectedY);
+  const found = Boolean(leftOffset || rightOffset);
+
+  const getOffsetAtX = (x: number): { dx: number; dy: number } => {
+    if (leftOffset && rightOffset) {
+      const t = Math.max(0, Math.min(1, (x - leftExpX) / (rightExpX - leftExpX)));
+      return {
+        dx: Math.round((leftOffset.dx * (1 - t) + rightOffset.dx * t) * 10) / 10,
+        dy: Math.round((leftOffset.dy * (1 - t) + rightOffset.dy * t) * 10) / 10,
+      };
+    }
+    if (leftOffset) return leftOffset;
+    if (rightOffset) return rightOffset;
+    return { dx: 0, dy: 0 };
+  };
+
+  return { found, leftOffset, rightOffset, getOffsetAtX };
 }
 
 /**
@@ -2013,7 +2223,7 @@ export function measureBubbleWithLocalPeak(
     let weightedDarkSum = 0;
 
     // Ngưỡng nền giấy động tại đúng vị trí ô tròn này
-    const effectiveWhiteFloor = Math.max(110, localPaperBg - 18);
+    const effectiveWhiteFloor = Math.max(105, localPaperBg - 14);
 
     for (let y = minY; y <= maxY; y++) {
       const dy = y - cy;
@@ -2030,9 +2240,9 @@ export function measureBubbleWithLocalPeak(
           const isBinaryDark = binary[idx] === 1 ? 1 : 0;
           const relGrayDarkness = Math.max(
             0,
-            (effectiveWhiteFloor - gray[idx]) / Math.max(45, effectiveWhiteFloor)
+            (effectiveWhiteFloor - gray[idx]) / Math.max(42, effectiveWhiteFloor)
           );
-          const pixelScore = isBinaryDark * 0.62 + relGrayDarkness * 0.38;
+          const pixelScore = isBinaryDark * 0.58 + relGrayDarkness * 0.42;
           weightedDarkSum += pixelScore * pixelWeight;
         }
       }
@@ -2046,9 +2256,9 @@ export function measureBubbleWithLocalPeak(
   let bestX = centerX;
   let bestY = centerY;
 
-  // Chỉ dịch tâm nhẹ (±2px) để ôm khít vết chì khi ô thực sự có dấu hiệu được tô đậm (>= 0.24)
+  // Chỉ dịch tâm nhẹ (±2px) để ôm khít vết chì khi ô có dấu hiệu được tô (>= 0.18)
   // Tránh việc ô trống bị dịch tâm chạy về phía chữ in ngoài rìa!
-  if (bestDensity >= 0.24) {
+  if (bestDensity >= 0.18) {
     const offsets = [-2, -1, 0, 1, 2];
     for (const ox of offsets) {
       for (const oy of offsets) {
@@ -2119,8 +2329,8 @@ function pickDominantBubble<T extends { key: string; density: number }>(
     baselinePool[Math.floor(baselinePool.length / 2)]?.density ?? second.density;
   const contrastAboveBaseline = top.density - baselineMedian;
 
-  // Nếu ô cao nhất không đậm hơn các ô trống còn lại trong cùng câu tối thiểu 0.10 -> cả câu đang để trống!
-  if (contrastAboveBaseline < 0.10 && top.density < 0.52) {
+  // Nếu ô cao nhất không đậm hơn các ô trống còn lại trong cùng câu tối thiểu 0.08 -> cả câu đang để trống!
+  if (contrastAboveBaseline < MIN_CONTRAST_ABOVE_BASELINE && top.density < 0.48) {
     return { selected: null, isAmbiguous: false };
   }
 
@@ -2311,7 +2521,7 @@ export function scanOMRSheetFromCanvas(
 
       const { selected } = pickDominantBubble(
         colCandidates,
-        0.21,
+        0.19,
         SBD_DOMINANCE_RATIO
       );
       sbdDigits.push(selected ? selected.key : "");
@@ -2416,7 +2626,7 @@ export function scanOMRSheetFromCanvas(
 
       const { selected } = pickDominantBubble(
         colCandidates,
-        0.21,
+        0.19,
         SBD_DOMINANCE_RATIO
       );
       examCodeDigits.push(selected ? selected.key : "");
@@ -2440,45 +2650,27 @@ export function scanOMRSheetFromCanvas(
   }
 
   // 3. QUÉT PHẦN I: TRẮC NGHIỆM 4 PHƯƠNG ÁN (A, B, C, D)
+  // Tắt bỏ detectSectionBoxAnchorOffset cho Phần I để tránh bắt nhầm đường kẻ mảnh khi in đen trắng
   const part1Answers: Record<number, string> = {};
   const optionKeys = ["A", "B", "C", "D"];
 
   blueprint.part1.blocks
     .filter((b) => (b.pageIndex || 1) === targetPageIndex)
     .forEach((block) => {
-      const numRows = block.endQuestion - block.startQuestion + 1;
-      const p1BoxW = 232;
-      const p1BoxH = Math.max(66, numRows * block.rowStepY + 34);
-
-      // Bước 1: Khóa vào đường kẻ khung chữ nhật của khối Phần I
-      const p1BoxAnchor = detectSectionBoxAnchorOffset(
-        binary,
-        gray,
-        width,
-        height,
-        block.startX - 48,
-        block.startY - 42,
-        p1BoxW,
-        p1BoxH,
-        14,
-        16
-      );
-
-      // Bước 2: Tinh chỉnh vi mô theo vành tròn in & các ô có tô chì
       const p1PreviewCenters: { x: number; y: number; r: number }[] = [];
       for (let qNum = block.startQuestion; qNum <= block.endQuestion; qNum++) {
         const rowIdx = qNum - block.startQuestion;
-        const cy = block.startY + rowIdx * block.rowStepY + p1BoxAnchor.dy;
+        const cy = block.startY + rowIdx * block.rowStepY;
         optionKeys.forEach((_, optIdx) => {
           p1PreviewCenters.push({
-            x: block.startX + optIdx * block.optionStepX + p1BoxAnchor.dx,
+            x: block.startX + optIdx * block.optionStepX,
             y: cy,
             r: block.radius,
           });
         });
       }
 
-      const p1FineShift = snapSubGridOffsetToBubbleCentroids(
+      const p1Shift = snapSubGridOffsetToBubbleCentroids(
         binary,
         gray,
         width,
@@ -2487,10 +2679,6 @@ export function scanOMRSheetFromCanvas(
         6,
         6
       );
-      const p1Shift = {
-        dx: p1BoxAnchor.dx + p1FineShift.dx,
-        dy: p1BoxAnchor.dy + p1FineShift.dy,
-      };
 
       for (let qNum = block.startQuestion; qNum <= block.endQuestion; qNum++) {
         const rowIdx = qNum - block.startQuestion;
@@ -2554,6 +2742,7 @@ export function scanOMRSheetFromCanvas(
     });
 
   // 4. QUÉT PHẦN II: TRẮC NGHIỆM ĐÚNG / SAI (4 Ý a, b, c, d)
+  // Dùng cặp mốc đen cục bộ (24x24px) hai bên lề ngang hàng đầu Phần II để bù cong giấy; tắt detectSectionBoxAnchorOffset
   const part2Answers: Record<number, Record<"a" | "b" | "c" | "d", boolean | null>> = {};
   const subKeys: ("a" | "b" | "c" | "d")[] = ["a", "b", "c", "d"];
   const p1Offset = blueprint.part1TotalQuestions ?? 40;
@@ -2562,63 +2751,56 @@ export function scanOMRSheetFromCanvas(
     (b) => (b.pageIndex || 1) === targetPageIndex
   );
 
-  pageP2Blocks.forEach((block, bIdxInPage) => {
+  const p2AnchorByRowY = new Map<
+    number,
+    ReturnType<typeof detectLocalRowAnchorPairOffset>
+  >();
+  Array.from(new Set(pageP2Blocks.map((b) => b.startY))).forEach((rowY) => {
+    p2AnchorByRowY.set(
+      rowY,
+      detectLocalRowAnchorPairOffset(binary, gray, width, height, rowY)
+    );
+  });
+
+  pageP2Blocks.forEach((block) => {
     const qNum = block.questionNumber;
     const globalQOrder = p1Offset + qNum;
     part2Answers[qNum] = { a: null, b: null, c: null, d: null };
 
-    // Khóa vào khung đôi Phần II (mỗi khung đôi chứa 2 câu: [C1|C2], [C3|C4]...)
-    const pairFirstBlock =
-      bIdxInPage % 2 === 1 && pageP2Blocks[bIdxInPage - 1]
-        ? pageP2Blocks[bIdxInPage - 1]
-        : block;
-    const hasSecondInPair =
-      bIdxInPage % 2 === 1 || Boolean(pageP2Blocks[bIdxInPage + 1]);
-    const pairBoxLeft = pairFirstBlock.trueX - 53;
-    const pairBoxTop = block.startY - 48;
-    const pairBoxWidth = hasSecondInPair ? 214 : 118;
-    const pairBoxHeight = 160;
-
-    const p2BoxAnchor = detectSectionBoxAnchorOffset(
-      binary,
-      gray,
-      width,
-      height,
-      pairBoxLeft,
-      pairBoxTop,
-      pairBoxWidth,
-      pairBoxHeight,
-      14,
-      16
-    );
+    const rowAnchor = p2AnchorByRowY.get(block.startY);
+    const blockCenterX = (block.trueX + block.falseX) / 2;
+    const localAnchorShift = rowAnchor
+      ? rowAnchor.getOffsetAtX(blockCenterX)
+      : { dx: 0, dy: 0 };
 
     const p2PreviewCenters: { x: number; y: number; r: number }[] = [];
     subKeys.forEach((_, subIdx) => {
-      const cy = block.startY + subIdx * block.rowStepY + p2BoxAnchor.dy;
+      const cy = block.startY + subIdx * block.rowStepY + localAnchorShift.dy;
       p2PreviewCenters.push({
-        x: block.trueX + p2BoxAnchor.dx,
+        x: block.trueX + localAnchorShift.dx,
         y: cy,
         r: block.radius,
       });
       p2PreviewCenters.push({
-        x: block.falseX + p2BoxAnchor.dx,
+        x: block.falseX + localAnchorShift.dx,
         y: cy,
         r: block.radius,
       });
     });
 
+    const p2MaxSnap = rowAnchor?.found ? 4 : 6;
     const p2FineShift = snapSubGridOffsetToBubbleCentroids(
       binary,
       gray,
       width,
       height,
       p2PreviewCenters,
-      6,
-      6
+      p2MaxSnap,
+      p2MaxSnap
     );
     const p2Shift = {
-      dx: p2BoxAnchor.dx + p2FineShift.dx,
-      dy: p2BoxAnchor.dy + p2FineShift.dy,
+      dx: localAnchorShift.dx + p2FineShift.dx,
+      dy: localAnchorShift.dy + p2FineShift.dy,
     };
 
     subKeys.forEach((subK, subIdx) => {
@@ -2686,6 +2868,7 @@ export function scanOMRSheetFromCanvas(
   });
 
   // 5. QUÉT PHẦN III: TRẢ LỜI NGẮN (4 CỘT SỐ MỖI CÂU)
+  // Dùng cặp mốc đen cục bộ (24x24px) hai bên lề ngang hàng đầu Phần III; tắt bỏ detectSectionBoxAnchorOffset
   const part3Answers: Record<number, string> = {};
   const p2Offset = p1Offset + (blueprint.part2TotalQuestions ?? 8);
 
@@ -2693,55 +2876,53 @@ export function scanOMRSheetFromCanvas(
     (b) => (b.pageIndex || 1) === targetPageIndex
   );
 
-  pageP3Blocks.forEach((block, idxInP3) => {
+  const p3AnchorByMinusY = new Map<
+    number,
+    ReturnType<typeof detectLocalRowAnchorPairOffset>
+  >();
+  Array.from(new Set(pageP3Blocks.map((b) => b.minusY))).forEach((rMinusY) => {
+    p3AnchorByMinusY.set(
+      rMinusY,
+      detectLocalRowAnchorPairOffset(binary, gray, width, height, rMinusY)
+    );
+  });
+
+  pageP3Blocks.forEach((block) => {
     const qNum = block.questionNumber;
     const globalQOrder = p2Offset + qNum;
     const chars: string[] = [];
 
-    const cellW = block.boxWidth || 178;
-    const cellLeft = 65 + (idxInP3 % 6) * cellW;
-    const boxTop = block.minusY - 76;
-    const boxHeight = 382;
+    const rowAnchor = p3AnchorByMinusY.get(block.minusY);
+    const blockCenterX = block.startX + 1.5 * block.colStepX;
+    const localAnchorShift = rowAnchor
+      ? rowAnchor.getOffsetAtX(blockCenterX)
+      : { dx: 0, dy: 0 };
 
-    // Bước 1: Khóa vào đường kẻ khung của cột câu hỏi Phần III
-    const p3BoxAnchor = detectSectionBoxAnchorOffset(
-      binary,
-      gray,
-      width,
-      height,
-      cellLeft,
-      boxTop,
-      cellW,
-      boxHeight,
-      14,
-      18
-    );
-
-    // Bước 2: Tinh chỉnh vi mô theo vành tròn in & các ô có tô chì
     const p3PreviewCenters: { x: number; y: number; r: number }[] = [];
     for (let col = 0; col < 4; col++) {
-      const cx = block.startX + col * block.colStepX + p3BoxAnchor.dx;
+      const cx = block.startX + col * block.colStepX + localAnchorShift.dx;
       for (let d = 0; d <= 9; d++) {
         p3PreviewCenters.push({
           x: cx,
-          y: block.digit0Y + d * block.rowStepY + p3BoxAnchor.dy,
+          y: block.digit0Y + d * block.rowStepY + localAnchorShift.dy,
           r: block.radius,
         });
       }
     }
 
+    const p3MaxSnap = rowAnchor?.found ? 4 : 6;
     const p3FineShift = snapSubGridOffsetToBubbleCentroids(
       binary,
       gray,
       width,
       height,
       p3PreviewCenters,
-      6,
-      6
+      p3MaxSnap,
+      p3MaxSnap
     );
     const p3Shift = {
-      dx: p3BoxAnchor.dx + p3FineShift.dx,
-      dy: p3BoxAnchor.dy + p3FineShift.dy,
+      dx: localAnchorShift.dx + p3FineShift.dx,
+      dy: localAnchorShift.dy + p3FineShift.dy,
     };
 
     for (let col = 0; col < 4; col++) {
@@ -3314,36 +3495,38 @@ export function gradeOMRSubmission(
 
 function renderTCTHeaderAndFooterSVG(pageIdx: number): string {
   const SERIF = "'Times New Roman', Times, serif";
+  // Thu gọn toàn bộ Banner Header & Footer vào [x = 95 .. x = 1105] (rộng 1010px)
+  // đảm bảo vùng trắng an toàn (Quiet Zone = 38px >= 35px) quanh 4 mốc góc đen (42,42 .. 1158,1658)
   return `
-    <!-- BANNER HEADER TCT Ở ĐẦU TRANG -->
-    <g transform="translate(65, 20)">
-      <polygon points="8,14 146,14 132,70 0,70" fill="#F58220" />
-      <polygon points="0,4 136,4 123,60 0,60" fill="#FFFFFF" stroke="#003399" stroke-width="2.2" />
-      <text x="64" y="40" font-family="Arial, sans-serif" font-size="30" font-weight="900" text-anchor="middle" fill="#003399" letter-spacing="1">TCT</text>
-      <text x="63" y="54" font-family="Arial, sans-serif" font-size="9" font-weight="900" text-anchor="middle" fill="#003399" letter-spacing="1.2">TÂM CHÍ TÀI</text>
+    <!-- BANNER HEADER TCT Ở ĐẦU TRANG (x = 95..1105) -->
+    <g transform="translate(95, 20)">
+      <polygon points="8,14 138,14 125,68 0,68" fill="#F58220" />
+      <polygon points="0,4 128,4 116,58 0,58" fill="#FFFFFF" stroke="#003399" stroke-width="2.2" />
+      <text x="60" y="38" font-family="Arial, sans-serif" font-size="28" font-weight="900" text-anchor="middle" fill="#003399" letter-spacing="1">TCT</text>
+      <text x="59" y="52" font-family="Arial, sans-serif" font-size="8.5" font-weight="900" text-anchor="middle" fill="#003399" letter-spacing="1.1">TÂM CHÍ TÀI</text>
 
-      <text x="365" y="44" font-family="${SERIF}" font-size="18" font-style="italic" font-weight="bold" text-anchor="middle" fill="#003399">Chuyên luyện thi vào 10, HSA, TSA và THPT</text>
+      <text x="330" y="44" font-family="${SERIF}" font-size="16.5" font-style="italic" font-weight="bold" text-anchor="middle" fill="#003399">Chuyên luyện thi vào 10, HSA, TSA và THPT</text>
 
-      <polygon points="575,26 618,26 603,60 560,60" fill="#F58220" />
-      <polygon points="632,26 675,26 660,60 617,60" fill="#F58220" />
+      <polygon points="530,26 568,26 554,58 516,58" fill="#F58220" />
+      <polygon points="582,26 620,26 606,58 568,58" fill="#F58220" />
 
-      <polygon points="692,26 1068,26 1068,60 677,60" fill="#FFFFFF" stroke="#003399" stroke-width="2" />
-      <text x="875" y="48" font-family="${SERIF}" font-size="16.5" font-style="italic" font-weight="bold" text-anchor="middle" fill="#003399">Chuyên Toán Tư Duy - Trắc Nghiệm Tia Chớp</text>
+      <polygon points="636,26 1010,26 1010,58 622,58" fill="#FFFFFF" stroke="#003399" stroke-width="2" />
+      <text x="820" y="47" font-family="${SERIF}" font-size="15.5" font-style="italic" font-weight="bold" text-anchor="middle" fill="#003399">Chuyên Toán Tư Duy - Trắc Nghiệm Tia Chớp</text>
     </g>
 
-    <!-- BANNER FOOTER TCT Ở CUỐI TRANG -->
-    <g transform="translate(65, 1632)">
-      <circle cx="88" cy="18" r="12" fill="none" stroke="#003399" stroke-width="1.6" />
-      <path d="M83,12 C85,10 87,13 86,15 C85,17 88,20 90,19 C92,18 95,20 93,22 C90,25 81,16 83,12 Z" fill="#003399" />
-      <text x="108" y="24" font-family="${SERIF}" font-size="17" font-weight="bold" fill="#003399">0972 26 16 16</text>
+    <!-- BANNER FOOTER TCT Ở CUỐI TRANG (x = 95..1105) -->
+    <g transform="translate(95, 1632)">
+      <circle cx="56" cy="18" r="12" fill="none" stroke="#003399" stroke-width="1.6" />
+      <path d="M51,12 C53,10 55,13 54,15 C53,17 56,20 58,19 C60,18 63,20 61,22 C58,25 49,16 51,12 Z" fill="#003399" />
+      <text x="76" y="24" font-family="${SERIF}" font-size="16.5" font-weight="bold" fill="#003399">0972 26 16 16</text>
 
-      <circle cx="328" cy="18" r="12" fill="#003399" />
-      <polygon points="328,10 320,17 323,17 323,24 333,24 333,17 336,17" fill="#FFFFFF" />
-      <text x="348" y="24" font-family="${SERIF}" font-size="17" font-weight="bold" fill="#003399">Số 10, Tạ Quang Bửu, Bách Khoa, Hà Nội</text>
+      <circle cx="282" cy="18" r="12" fill="#003399" />
+      <polygon points="282,10 274,17 277,17 277,24 287,24 287,17 290,17" fill="#FFFFFF" />
+      <text x="302" y="24" font-family="${SERIF}" font-size="16.5" font-weight="bold" fill="#003399">Số 10, Tạ Quang Bửu, Bách Khoa, Hà Nội</text>
 
-      <polygon points="828,2 850,2 836,36 814,36" fill="#F58220" />
-      <polygon points="852,2 1068,2 1068,36 838,36" fill="#FFFFFF" stroke="#003399" stroke-width="2" />
-      <text x="905" y="25" font-family="${SERIF}" font-size="20" font-weight="bold" text-anchor="middle" fill="#0033CC">${pageIdx}</text>
+      <polygon points="782,2 804,2 790,36 768,36" fill="#F58220" />
+      <polygon points="806,2 1010,2 1010,36 792,36" fill="#FFFFFF" stroke="#003399" stroke-width="2" />
+      <text x="904" y="25" font-family="${SERIF}" font-size="20" font-weight="bold" text-anchor="middle" fill="#0033CC">${pageIdx}</text>
     </g>
   `;
 }
@@ -3356,7 +3539,8 @@ export function generatePrintableAnswerSheetPagesSVG(examOrConfig?: any): string
   const corners = CANONICAL_CORNER_TARGETS;
 
   const SERIF = "'Times New Roman', Times, serif";
-  const LINE_COLOR = "var(--omr-stroke, #BE185D)";
+  // Mặc định màu nét đen/xám đậm (#1F2937) tối ưu cho máy in văn phòng đen trắng sắc nét
+  const LINE_COLOR = "var(--omr-stroke, #1F2937)";
   const TEXT_DARK = "#111827";
 
   const rawTitle =
@@ -3398,24 +3582,24 @@ export function generatePrintableAnswerSheetPagesSVG(examOrConfig?: any): string
 
     if (pageIdx === 1) {
       svgElements += `
-        <text x="420" y="114" font-family="${SERIF}" font-size="23" font-weight="bold" text-anchor="middle" fill="${TEXT_DARK}">PHIẾU TRẢ LỜI TRẮC NGHIỆM</text>
-        <text x="420" y="140" font-family="${SERIF}" font-size="15.5" font-weight="bold" text-anchor="middle" fill="${TEXT_DARK}">Kỳ thi: ${safeTitle}</text>
+        <text x="434" y="114" font-family="${SERIF}" font-size="23" font-weight="bold" text-anchor="middle" fill="${TEXT_DARK}">PHIẾU TRẢ LỜI TRẮC NGHIỆM</text>
+        <text x="434" y="140" font-family="${SERIF}" font-size="15.5" font-weight="bold" text-anchor="middle" fill="${TEXT_DARK}">Kỳ thi: ${safeTitle}</text>
 
-        <rect x="65" y="156" width="710" height="330" fill="none" stroke="${LINE_COLOR}" stroke-width="1" />
-        <line x1="255" y1="156" x2="255" y2="486" stroke="${LINE_COLOR}" stroke-width="0.9" />
-        <line x1="65" y1="321" x2="255" y2="321" stroke="${LINE_COLOR}" stroke-width="0.9" />
+        <rect x="90" y="156" width="688" height="330" fill="none" stroke="${LINE_COLOR}" stroke-width="1" />
+        <line x1="274" y1="156" x2="274" y2="486" stroke="${LINE_COLOR}" stroke-width="0.9" />
+        <line x1="90" y1="321" x2="274" y2="321" stroke="${LINE_COLOR}" stroke-width="0.9" />
 
-        <text x="160" y="180" font-family="${SERIF}" font-size="13" font-weight="bold" text-anchor="middle" fill="${TEXT_DARK}">Họ tên, chữ ký Giám thị 1</text>
-        <text x="160" y="345" font-family="${SERIF}" font-size="13" font-weight="bold" text-anchor="middle" fill="${TEXT_DARK}">Họ tên, chữ ký Giám thị 2</text>
+        <text x="182" y="180" font-family="${SERIF}" font-size="13" font-weight="bold" text-anchor="middle" fill="${TEXT_DARK}">Họ tên, chữ ký Giám thị 1</text>
+        <text x="182" y="345" font-family="${SERIF}" font-size="13" font-weight="bold" text-anchor="middle" fill="${TEXT_DARK}">Họ tên, chữ ký Giám thị 2</text>
 
-        <text x="272" y="195" font-family="${SERIF}" font-size="14" fill="${TEXT_DARK}">1. Hội đồng thi: ............................................................................</text>
-        <text x="272" y="242" font-family="${SERIF}" font-size="14" fill="${TEXT_DARK}">2. Điểm thi: ...................................................................................</text>
-        <text x="272" y="289" font-family="${SERIF}" font-size="14" fill="${TEXT_DARK}">3. Phòng thi số: ............................................................................</text>
-        <text x="272" y="336" font-family="${SERIF}" font-size="14" fill="${TEXT_DARK}">4. Họ và tên thí sinh: ${presetName ? `<tspan font-weight="bold">${presetName}</tspan>` : "...................................................................."}</text>
-        <text x="272" y="383" font-family="${SERIF}" font-size="14" fill="${TEXT_DARK}">5. Ngày sinh: ........../........../20........   (Nam / Nữ)</text>
-        <text x="272" y="430" font-family="${SERIF}" font-size="14" fill="${TEXT_DARK}">6. Chữ ký của thí sinh: ................................................................</text>
+        <text x="290" y="195" font-family="${SERIF}" font-size="14" fill="${TEXT_DARK}">1. Hội đồng thi: ........................................................................</text>
+        <text x="290" y="242" font-family="${SERIF}" font-size="14" fill="${TEXT_DARK}">2. Điểm thi: ...............................................................................</text>
+        <text x="290" y="289" font-family="${SERIF}" font-size="14" fill="${TEXT_DARK}">3. Phòng thi số: ........................................................................</text>
+        <text x="290" y="336" font-family="${SERIF}" font-size="14" fill="${TEXT_DARK}">4. Họ và tên thí sinh: ${presetName ? `<tspan font-weight="bold">${presetName}</tspan>` : "................................................................"}</text>
+        <text x="290" y="383" font-family="${SERIF}" font-size="14" fill="${TEXT_DARK}">5. Ngày sinh: ........../........../20........   (Nam / Nữ)</text>
+        <text x="290" y="430" font-family="${SERIF}" font-size="14" fill="${TEXT_DARK}">6. Chữ ký của thí sinh: ............................................................</text>
 
-        <text x="420" y="510" font-family="${SERIF}" font-size="13" font-style="italic" font-weight="bold" text-anchor="middle" fill="${TEXT_DARK}">Chú ý: Giữ cho phiếu phẳng, không bôi bẩn, không làm rách. Tô kín ô tròn bằng bút chì đen.</text>
+        <text x="434" y="510" font-family="${SERIF}" font-size="13" font-style="italic" font-weight="bold" text-anchor="middle" fill="${TEXT_DARK}">Chú ý: Giữ cho phiếu phẳng, không bôi bẩn, không làm rách. Tô kín ô tròn bằng bút chì đen.</text>
       `;
 
       const sbdLeft = blueprint.sbd.startX - 14;
@@ -3449,8 +3633,8 @@ export function generatePrintableAnswerSheetPagesSVG(examOrConfig?: any): string
           const cy = blueprint.sbd.startY + d * blueprint.sbd.rowStep;
           const isPreFilled = presetDigit === String(d);
           svgElements += `
-            <circle cx="${cx}" cy="${cy}" r="${blueprint.sbd.radius}" fill="${isPreFilled ? "#111827" : "none"}" stroke="${LINE_COLOR}" stroke-width="0.9" />
-            <text x="${cx}" y="${cy + 3.5}" font-family="${SERIF}" font-size="10.5" font-weight="bold" text-anchor="middle" fill="${isPreFilled ? "#FFFFFF" : LINE_COLOR}">${d}</text>
+            <circle cx="${cx}" cy="${cy}" r="${blueprint.sbd.radius}" fill="${isPreFilled ? "#111827" : "none"}" stroke="${LINE_COLOR}" stroke-width="0.95" />
+            <text x="${cx}" y="${cy + 3.5}" font-family="${SERIF}" font-size="10" font-weight="bold" text-anchor="middle" fill="${isPreFilled ? "#FFFFFF" : LINE_COLOR}" opacity="${isPreFilled ? "1" : "0.32"}">${d}</text>
           `;
         }
       }
@@ -3486,8 +3670,8 @@ export function generatePrintableAnswerSheetPagesSVG(examOrConfig?: any): string
           const cy = blueprint.examCode.startY + d * blueprint.examCode.rowStep;
           const isPreFilled = presetCodeDigit === String(d);
           svgElements += `
-            <circle cx="${cx}" cy="${cy}" r="${blueprint.examCode.radius}" fill="${isPreFilled ? "#111827" : "none"}" stroke="${LINE_COLOR}" stroke-width="0.9" />
-            <text x="${cx}" y="${cy + 3.5}" font-family="${SERIF}" font-size="10.5" font-weight="bold" text-anchor="middle" fill="${isPreFilled ? "#FFFFFF" : LINE_COLOR}">${d}</text>
+            <circle cx="${cx}" cy="${cy}" r="${blueprint.examCode.radius}" fill="${isPreFilled ? "#111827" : "none"}" stroke="${LINE_COLOR}" stroke-width="0.95" />
+            <text x="${cx}" y="${cy + 3.5}" font-family="${SERIF}" font-size="10" font-weight="bold" text-anchor="middle" fill="${isPreFilled ? "#FFFFFF" : LINE_COLOR}" opacity="${isPreFilled ? "1" : "0.32"}">${d}</text>
           `;
         }
       }
@@ -3496,7 +3680,7 @@ export function generatePrintableAnswerSheetPagesSVG(examOrConfig?: any): string
         <text x="600" y="122" font-family="${SERIF}" font-size="17" font-weight="bold" text-anchor="middle" fill="${TEXT_DARK}">
           PHIẾU TRẢ LỜI TRẮC NGHIỆM — TRANG ${pageIdx} / ${totalPages}   •   ${safeTitle}   •   MÃ ĐỀ: ${presetCode}
         </text>
-        <line x1="65" y1="136" x2="1133" y2="136" stroke="${LINE_COLOR}" stroke-width="1" />
+        <line x1="90" y1="136" x2="1110" y2="136" stroke="${LINE_COLOR}" stroke-width="1" />
       `;
     }
 
@@ -3507,31 +3691,31 @@ export function generatePrintableAnswerSheetPagesSVG(examOrConfig?: any): string
       const firstBlockTopY = pageP1Blocks[0].startY - 42;
 
       svgElements += `
-        <text x="65" y="${firstBlockTopY - 10}" font-family="${SERIF}" font-size="15.5" font-weight="bold" fill="${TEXT_DARK}">PHẦN I</text>
+        <text x="90" y="${firstBlockTopY - 8}" font-family="${SERIF}" font-size="15.5" font-weight="bold" fill="${TEXT_DARK}">PHẦN I</text>
       `;
 
       const opts = ["A", "B", "C", "D"];
       pageP1Blocks.forEach((b) => {
-        const boxLeft = b.startX - 48;
+        const boxLeft = b.startX - 62;
         const boxTop = b.startY - 42;
         const numRows = b.endQuestion - b.startQuestion + 1;
-        const boxH = Math.max(66, numRows * b.rowStepY + 34);
+        const boxH = Math.max(70, numRows * b.rowStepY + 38);
 
-        svgElements += `<rect x="${boxLeft}" y="${boxTop}" width="232" height="${boxH}" fill="none" stroke="${LINE_COLOR}" stroke-width="1" />`;
+        svgElements += `<rect x="${boxLeft}" y="${boxTop}" width="240" height="${boxH}" fill="none" stroke="${LINE_COLOR}" stroke-width="1" />`;
         opts.forEach((k, idx) => {
           const ox = b.startX + idx * b.optionStepX;
-          svgElements += `<text x="${ox}" y="${b.startY - 20}" font-family="${SERIF}" font-size="13.5" font-weight="bold" text-anchor="middle" fill="${TEXT_DARK}">${k}</text>`;
+          svgElements += `<text x="${ox}" y="${b.startY - 22}" font-family="${SERIF}" font-size="13.5" font-weight="bold" text-anchor="middle" fill="${TEXT_DARK}">${k}</text>`;
         });
 
         for (let q = b.startQuestion; q <= b.endQuestion; q++) {
           const rIdx = q - b.startQuestion;
           const cy = b.startY + rIdx * b.rowStepY;
-          svgElements += `<text x="${b.startX - 28}" y="${cy + 4.5}" font-family="${SERIF}" font-size="13" font-weight="bold" text-anchor="middle" fill="${TEXT_DARK}">${q}</text>`;
+          svgElements += `<text x="${b.startX - 36}" y="${cy + 4.5}" font-family="${SERIF}" font-size="13" font-weight="bold" text-anchor="middle" fill="${TEXT_DARK}">${q}</text>`;
           opts.forEach((k, idx) => {
             const cx = b.startX + idx * b.optionStepX;
             svgElements += `
-              <circle cx="${cx}" cy="${cy}" r="${b.radius}" fill="none" stroke="${LINE_COLOR}" stroke-width="0.9" />
-              <text x="${cx}" y="${cy + 3.2}" font-family="${SERIF}" font-size="8.5" text-anchor="middle" fill="${LINE_COLOR}" opacity="0.55">${k}</text>
+              <circle cx="${cx}" cy="${cy}" r="${b.radius}" fill="none" stroke="${LINE_COLOR}" stroke-width="0.95" />
+              <text x="${cx}" y="${cy + 3.2}" font-family="${SERIF}" font-size="8.5" text-anchor="middle" fill="${LINE_COLOR}" opacity="0.32">${k}</text>
             `;
           });
         }
@@ -3544,23 +3728,29 @@ export function generatePrintableAnswerSheetPagesSVG(examOrConfig?: any): string
     if (pageP2Blocks.length > 0) {
       const firstY = pageP2Blocks[0].startY;
       svgElements += `
-        <text x="65" y="${firstY - 56}" font-family="${SERIF}" font-size="15.5" font-weight="bold" fill="${TEXT_DARK}">PHẦN II</text>
+        <text x="90" y="${firstY - 62}" font-family="${SERIF}" font-size="15.5" font-weight="bold" fill="${TEXT_DARK}">PHẦN II</text>
       `;
 
       const subLabels = ["a)", "b)", "c)", "d)"];
       const rowYSet = Array.from(new Set(pageP2Blocks.map((b) => b.startY)));
 
       rowYSet.forEach((rowStartY) => {
+        // Cặp mốc định vị đen cục bộ 24x24px ở lề trái (x = 42) và lề phải (x = 1158) ngang hàng đầu Phần II
+        svgElements += `
+          <rect x="${corners.topLeft.x - LOCAL_ANCHOR_SIZE / 2}" y="${rowStartY - LOCAL_ANCHOR_SIZE / 2}" width="${LOCAL_ANCHOR_SIZE}" height="${LOCAL_ANCHOR_SIZE}" fill="#000000" />
+          <rect x="${corners.topRight.x - LOCAL_ANCHOR_SIZE / 2}" y="${rowStartY - LOCAL_ANCHOR_SIZE / 2}" width="${LOCAL_ANCHOR_SIZE}" height="${LOCAL_ANCHOR_SIZE}" fill="#000000" />
+        `;
+
         const blocksInRow = pageP2Blocks.filter((b) => b.startY === rowStartY);
         for (let i = 0; i < blocksInRow.length; i += 2) {
           const leftBlock = blocksInRow[i];
           const rightBlock = blocksInRow[i + 1];
 
-          const pairBoxLeft = leftBlock.trueX - 53;
-          const pairBoxTop = rowStartY - 48;
-          const pairBoxWidth = rightBlock ? 214 : 118;
-          const pairBoxHeight = 160;
-          const dividerX = pairBoxLeft + 118;
+          const pairBoxLeft = leftBlock.trueX - 62;
+          const pairBoxTop = rowStartY - 54;
+          const pairBoxWidth = rightBlock ? 240 : 134;
+          const pairBoxHeight = 166;
+          const dividerX = pairBoxLeft + 134;
 
           svgElements += `
             <rect x="${pairBoxLeft}" y="${pairBoxTop}" width="${pairBoxWidth}" height="${pairBoxHeight}" fill="none" stroke="${LINE_COLOR}" stroke-width="1" />
@@ -3575,7 +3765,7 @@ export function generatePrintableAnswerSheetPagesSVG(examOrConfig?: any): string
           subLabels.forEach((lbl, idx) => {
             const cy = rowStartY + idx * leftBlock.rowStepY;
             svgElements += `
-              <text x="${leftBlock.trueX - 31}" y="${cy + 4.5}" font-family="${SERIF}" font-size="13.5" font-weight="bold" text-anchor="middle" fill="${TEXT_DARK}">${lbl}</text>
+              <text x="${pairBoxLeft + 20}" y="${cy + 4.5}" font-family="${SERIF}" font-size="13.5" font-weight="bold" text-anchor="middle" fill="${TEXT_DARK}">${lbl}</text>
             `;
           });
 
@@ -3588,8 +3778,8 @@ export function generatePrintableAnswerSheetPagesSVG(examOrConfig?: any): string
           subLabels.forEach((_, idx) => {
             const cy = rowStartY + idx * leftBlock.rowStepY;
             svgElements += `
-              <circle cx="${leftBlock.trueX}" cy="${cy}" r="${leftBlock.radius}" fill="none" stroke="${LINE_COLOR}" stroke-width="0.9" />
-              <circle cx="${leftBlock.falseX}" cy="${cy}" r="${leftBlock.radius}" fill="none" stroke="${LINE_COLOR}" stroke-width="0.9" />
+              <circle cx="${leftBlock.trueX}" cy="${cy}" r="${leftBlock.radius}" fill="none" stroke="${LINE_COLOR}" stroke-width="0.95" />
+              <circle cx="${leftBlock.falseX}" cy="${cy}" r="${leftBlock.radius}" fill="none" stroke="${LINE_COLOR}" stroke-width="0.95" />
             `;
           });
 
@@ -3603,8 +3793,8 @@ export function generatePrintableAnswerSheetPagesSVG(examOrConfig?: any): string
             subLabels.forEach((_, idx) => {
               const cy = rowStartY + idx * rightBlock.rowStepY;
               svgElements += `
-                <circle cx="${rightBlock.trueX}" cy="${cy}" r="${rightBlock.radius}" fill="none" stroke="${LINE_COLOR}" stroke-width="0.9" />
-                <circle cx="${rightBlock.falseX}" cy="${cy}" r="${rightBlock.radius}" fill="none" stroke="${LINE_COLOR}" stroke-width="0.9" />
+                <circle cx="${rightBlock.trueX}" cy="${cy}" r="${rightBlock.radius}" fill="none" stroke="${LINE_COLOR}" stroke-width="0.95" />
+                <circle cx="${rightBlock.falseX}" cy="${cy}" r="${rightBlock.radius}" fill="none" stroke="${LINE_COLOR}" stroke-width="0.95" />
               `;
             });
           }
@@ -3617,27 +3807,33 @@ export function generatePrintableAnswerSheetPagesSVG(examOrConfig?: any): string
     );
     if (pageP3Blocks.length > 0) {
       const firstMinusY = pageP3Blocks[0].minusY;
-      const firstBoxTop = firstMinusY - 76;
+      const firstBoxTop = firstMinusY - 74;
 
       svgElements += `
-        <text x="65" y="${firstBoxTop - 10}" font-family="${SERIF}" font-size="15.5" font-weight="bold" fill="${TEXT_DARK}">PHẦN III</text>
+        <text x="90" y="${firstBoxTop - 8}" font-family="${SERIF}" font-size="15.5" font-weight="bold" fill="${TEXT_DARK}">PHẦN III</text>
       `;
 
       const rowMinusYSet = Array.from(new Set(pageP3Blocks.map((b) => b.minusY)));
 
       rowMinusYSet.forEach((rMinusY) => {
+        // Cặp mốc định vị đen cục bộ 24x24px ở lề trái (x = 42) và lề phải (x = 1158) ngang hàng đầu Phần III
+        svgElements += `
+          <rect x="${corners.topLeft.x - LOCAL_ANCHOR_SIZE / 2}" y="${rMinusY - LOCAL_ANCHOR_SIZE / 2}" width="${LOCAL_ANCHOR_SIZE}" height="${LOCAL_ANCHOR_SIZE}" fill="#000000" />
+          <rect x="${corners.topRight.x - LOCAL_ANCHOR_SIZE / 2}" y="${rMinusY - LOCAL_ANCHOR_SIZE / 2}" width="${LOCAL_ANCHOR_SIZE}" height="${LOCAL_ANCHOR_SIZE}" fill="#000000" />
+        `;
+
         const blocksInRow = pageP3Blocks.filter((b) => b.minusY === rMinusY);
-        const boxTop = rMinusY - 76;
-        const boxHeight = 382;
-        const cellW = blocksInRow[0]?.boxWidth || 178;
+        const boxTop = rMinusY - 74;
+        const boxHeight = 408;
+        const cellW = blocksInRow[0]?.boxWidth || 170;
         const totalRowW = cellW * blocksInRow.length;
 
         svgElements += `
-          <rect x="65" y="${boxTop}" width="${totalRowW}" height="${boxHeight}" fill="none" stroke="${LINE_COLOR}" stroke-width="1" />
+          <rect x="90" y="${boxTop}" width="${totalRowW}" height="${boxHeight}" fill="none" stroke="${LINE_COLOR}" stroke-width="1" />
         `;
 
         blocksInRow.forEach((b, idxInRow) => {
-          const cellLeft = 65 + idxInRow * cellW;
+          const cellLeft = 90 + idxInRow * cellW;
           if (idxInRow > 0) {
             svgElements += `
               <line x1="${cellLeft}" y1="${boxTop}" x2="${cellLeft}" y2="${boxTop + boxHeight}" stroke="${LINE_COLOR}" stroke-width="0.9" />
@@ -3645,14 +3841,15 @@ export function generatePrintableAnswerSheetPagesSVG(examOrConfig?: any): string
           }
 
           const q = b.questionNumber;
-          const writeBoxTop = boxTop + 30;
+          const writeBoxTop = boxTop + 28;
           const writeBoxH = 25;
           const writeCellW = b.colStepX;
           const writeBoxLeft = b.startX - writeCellW / 2;
           const writeBoxTotalW = writeCellW * 4;
+          const labelX = b.startX - 24;
 
           svgElements += `
-            <text x="${cellLeft + 18}" y="${boxTop + 21}" font-family="${SERIF}" font-size="13.5" font-weight="bold" fill="${TEXT_DARK}">Câu ${q}</text>
+            <text x="${cellLeft + 14}" y="${boxTop + 20}" font-family="${SERIF}" font-size="13.5" font-weight="bold" fill="${TEXT_DARK}">Câu ${q}</text>
             <rect x="${writeBoxLeft}" y="${writeBoxTop}" width="${writeBoxTotalW}" height="${writeBoxH}" fill="none" stroke="${LINE_COLOR}" stroke-width="0.9" />
           `;
           for (let c = 1; c < 4; c++) {
@@ -3663,20 +3860,20 @@ export function generatePrintableAnswerSheetPagesSVG(examOrConfig?: any): string
           }
 
           svgElements += `
-            <text x="${b.startX - 20}" y="${b.minusY + 4}" font-family="${SERIF}" font-size="15" font-weight="bold" text-anchor="middle" fill="${TEXT_DARK}">−</text>
-            <circle cx="${b.startX}" cy="${b.minusY}" r="${b.radius}" fill="none" stroke="${LINE_COLOR}" stroke-width="0.9" />
+            <text x="${labelX}" y="${b.minusY + 4}" font-family="${SERIF}" font-size="15" font-weight="bold" text-anchor="middle" fill="${TEXT_DARK}">−</text>
+            <circle cx="${b.startX}" cy="${b.minusY}" r="${b.radius}" fill="none" stroke="${LINE_COLOR}" stroke-width="0.95" />
 
-            <text x="${b.startX - 20}" y="${b.commaY + 4}" font-family="${SERIF}" font-size="15" font-weight="bold" text-anchor="middle" fill="${TEXT_DARK}">,</text>
-            <circle cx="${b.startX + b.colStepX}" cy="${b.commaY}" r="${b.radius}" fill="none" stroke="${LINE_COLOR}" stroke-width="0.9" />
-            <circle cx="${b.startX + 2 * b.colStepX}" cy="${b.commaY}" r="${b.radius}" fill="none" stroke="${LINE_COLOR}" stroke-width="0.9" />
+            <text x="${labelX}" y="${b.commaY + 4}" font-family="${SERIF}" font-size="15" font-weight="bold" text-anchor="middle" fill="${TEXT_DARK}">,</text>
+            <circle cx="${b.startX + b.colStepX}" cy="${b.commaY}" r="${b.radius}" fill="none" stroke="${LINE_COLOR}" stroke-width="0.95" />
+            <circle cx="${b.startX + 2 * b.colStepX}" cy="${b.commaY}" r="${b.radius}" fill="none" stroke="${LINE_COLOR}" stroke-width="0.95" />
           `;
 
           for (let d = 0; d <= 9; d++) {
             const cy = b.digit0Y + d * b.rowStepY;
-            svgElements += `<text x="${b.startX - 20}" y="${cy + 4}" font-family="${SERIF}" font-size="12.5" font-weight="bold" text-anchor="middle" fill="${TEXT_DARK}">${d}</text>`;
+            svgElements += `<text x="${labelX}" y="${cy + 4}" font-family="${SERIF}" font-size="12.5" font-weight="bold" text-anchor="middle" fill="${TEXT_DARK}">${d}</text>`;
             for (let c = 0; c < 4; c++) {
               const cx = b.startX + c * b.colStepX;
-              svgElements += `<circle cx="${cx}" cy="${cy}" r="${b.radius}" fill="none" stroke="${LINE_COLOR}" stroke-width="0.85" />`;
+              svgElements += `<circle cx="${cx}" cy="${cy}" r="${b.radius}" fill="none" stroke="${LINE_COLOR}" stroke-width="0.9" />`;
             }
           }
         });
@@ -3724,33 +3921,37 @@ export function openPrintableDynamicAnswerSheet(examOrConfig?: any) {
       <meta charset="UTF-8" />
       <title>Phiếu Trả Lời Trắc Nghiệm A4 - ${String(title).replace(/[<>&"]/g, "")}</title>
       <style>
-        :root { --omr-stroke: #BE185D; }
-        body.black-theme { --omr-stroke: #111827; }
+        :root { --omr-stroke: #1F2937; }
+        body.crimson-theme { --omr-stroke: #BE185D; }
         @page { size: A4 portrait; margin: 5mm; }
-        body { margin: 0; padding: 0; background: #f1f5f9; font-family: 'Times New Roman', Times, serif; display: flex; flex-direction: column; align-items: center; }
-        .toolbar { width: 100%; max-width: 840px; margin: 12px auto; padding: 10px 18px; background: #0f172a; color: #fff; border-radius: 12px; display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; align-items: center; box-sizing: border-box; font-family: Arial, sans-serif; }
+        body { margin: 0; padding: 0; background: #f8fafc; font-family: 'Times New Roman', Times, serif; display: flex; flex-direction: column; align-items: center; }
+        .toolbar { width: 100%; max-width: 840px; margin: 12px auto; padding: 10px 16px; background: #ffffff; color: #0f172a; border: 1px solid #e2e8f0; border-radius: 10px; display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; align-items: center; box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+        .toolbar-meta { font-size: 13px; color: #0f172a; }
+        .toolbar-sub { margin-left: 8px; font-size: 12px; color: #475569; }
         .btn-group { display: flex; align-items: center; gap: 8px; }
-        .btn-theme { background: #1e293b; color: #e2e8f0; border: 1px solid #475569; padding: 7px 12px; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 12px; }
-        .btn-print { background: #2563eb; color: #fff; border: none; padding: 8px 18px; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 13px; }
-        .sheet-wrap { background: #fff; width: 210mm; max-width: 100%; box-shadow: 0 10px 30px rgba(0,0,0,0.12); margin-bottom: 24px; break-inside: avoid; }
+        .btn-theme { background: #ffffff; color: #334155; border: 1px solid #cbd5e1; padding: 7px 12px; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 12px; }
+        .btn-theme:hover { background: #f8fafc; }
+        .btn-print { background: #1D4ED8; color: #ffffff; border: 1px solid #1D4ED8; padding: 7px 16px; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 12px; }
+        .btn-print:hover { background: #1e40af; }
+        .sheet-wrap { background: #ffffff; width: 210mm; max-width: 100%; border: 1px solid #e2e8f0; margin-bottom: 24px; break-inside: avoid; }
         .page-break { page-break-after: always; break-after: page; }
         svg { width: 100%; height: auto; display: block; }
         @media print {
-          body { background: #fff; }
+          body { background: #ffffff; }
           .toolbar { display: none !important; }
-          .sheet-wrap { box-shadow: none; width: 100%; margin: 0; }
+          .sheet-wrap { border: none; width: 100%; margin: 0; }
         }
       </style>
     </head>
     <body>
       <div class="toolbar">
-        <div>
+        <div class="toolbar-meta">
           <strong>Phiếu Trả Lời A4 Chuẩn Mẫu Bộ GD&ĐT:</strong> ${String(title).replace(/[<>&"]/g, "")}
-          <span style="margin-left:8px; font-size:12px; color:#93c5fd;">(${counts.totalCount} câu • ${pagesSvg.length} trang A4)</span>
+          <span class="toolbar-sub">(${counts.totalCount} câu • ${pagesSvg.length} trang A4)</span>
         </div>
         <div class="btn-group">
-          <button class="btn-theme" onclick="document.body.classList.toggle('black-theme')">🎨 Đổi màu viền (Đỏ Bộ GD&ĐT / Đen)</button>
-          <button class="btn-print" onclick="window.print()">🖨 In Phiếu / Lưu PDF (${pagesSvg.length} trang A4)</button>
+          <button class="btn-theme" onclick="document.body.classList.toggle('crimson-theme')">Đổi màu viền (Đen / Đỏ Bộ GD&ĐT)</button>
+          <button class="btn-print" onclick="window.print()">In Phiếu / Lưu PDF (${pagesSvg.length} trang A4)</button>
         </div>
       </div>
       ${pagesHtml}
